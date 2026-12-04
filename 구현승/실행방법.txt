@@ -1,0 +1,122 @@
+==============================================================
+ 왔어? 번호판 탐지 + OCR 실행 방법 (구현승 폴더)
+ 담당: 현승   /   마지막 수정: 2026-12-04
+==============================================================
+
+[전체 흐름]
+  영상 → YOLO 번호판 위치 탐지 → 첫 번째 차부터 순서대로 추적 → 번호판 자르기
+       → OCR(전이학습)로 글자 읽기 → 형식 검사 + 여러 프레임 투표 → 최종 번호 확정
+
+
+--------------------------------------------------------------
+ 0. 처음 한 번만: 환경 준비
+--------------------------------------------------------------
+ (1) main_project_python 폴더에서 터미널 열기 (VS Code 터미널 = PowerShell)
+
+ (2) 가상환경 만들고 켜기
+     python -m venv .venv
+     .venv\Scripts\activate
+
+ (3) 패키지 설치 (NVIDIA GPU 있는 경우)
+     pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+     pip install ultralytics easyocr opencv-python pandas pillow fastapi uvicorn python-multipart requests
+
+     ※ GPU 없으면 첫 줄 대신: pip install torch torchvision
+        (학습은 매우 느림 → 결과 확인(4~6번)만 하는 걸 추천)
+
+ (4) 데이터 폴더 받기 (깃에 안 올라감, 용량 큼 → 현승에게 받기)
+     - 차곡 데이터 폴더 (AI Hub 번호판 데이터 + results 폴더)
+     - 구현승\video\korean_plate_demo.mp4 (시연 영상, 번호판을 한국식으로 바꾼 차 2대)
+
+ (5) 경로 바꾸기 ★중요★
+     각 .py 파일 위쪽의 BASE 를 내 컴퓨터의 차곡 데이터 위치로 수정
+       BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'   ← 이 줄
+     ※ 폴더 이름이 한글(구현승)이어도 됨: 영상은 video_io.py가 영어 임시 경로로 복사해서 처리
+
+
+--------------------------------------------------------------
+ 1~3. 학습 (이미 끝남 → 결과만 볼 거면 건너뛰기)
+--------------------------------------------------------------
+ ※ 학습 결과(가중치)는 차곡 데이터\results\현승\ 에 있음. 받았으면 다시 할 필요 없음.
+
+ 1) 번호판 위치 YOLO 전이학습 - 최신 YOLO26n 사용 (약 20~30분, GPU 기준)
+     python 구현승/plate_detect_train.py
+     → results\현승\plate_yolo26\weights\best.pt
+       (예전 YOLOv8n 결과: plate_baseline, mAP50 0.970)
+
+ 2) OCR 전이학습
+     python 구현승/ocr_train_csv.py      # 학습용 정답표 만들기 (8만 장, 몇 분)
+     python 구현승/ocr_eval.py           # 학습 전 기본 OCR 정확도 (27.8%)
+     python 구현승/ocr_finetune.py       # OCR 전이학습 (1시간 이상)
+     → results\현승\ocr_finetune\best_ocr.pth  (정확도 72.2%)
+
+ 3) 시연 영상으로 YOLO 추가 전이학습 (약 10분)
+     python 구현승/video_finetune.py
+     → results\현승\plate_video_ft26\weights\best.pt   (YOLO26 기준, 예전 YOLOv8은 plate_video_ft)
+     ※ run.py 6번(yolo26)으로 1)과 3)을 한 번에 실행 가능
+
+
+--------------------------------------------------------------
+ 4~6. 영상 시연 (이것만 하면 됨)
+--------------------------------------------------------------
+ 4) 번호판 탐지 + 첫 번째 차 → 다음 차 순서대로 추적
+     python 구현승/detect_cars.py
+     → 구현승\video\cars_result.mp4 (박스 그린 영상)
+     → results\현승\video_cars\crops\car1, car2 (차별 번호판 사진)
+
+ 5) OCR로 번호 읽기 + 투표
+     python 구현승/read_car_plates.py
+     → 1번 차 12가3456 / 2번 차 34바5678 이 나오면 성공
+
+ 6) OCR 결과를 영상에 표시 (발표 시연용)
+     python 구현승/ocr_video.py
+     → 구현승\video\cars_ocr_result.mp4
+
+ 한 번에 실행:
+     .venv\Scripts\activate
+     python 구현승/detect_cars.py
+     python 구현승/read_car_plates.py
+     python 구현승/ocr_video.py
+
+
+--------------------------------------------------------------
+ 7. 번호판 인식 API 서버 (스프링 연동용)
+--------------------------------------------------------------
+ 서버 켜기 (켜둔 채로 둠, 모델 불러오는 데 10~20초):
+     python 구현승/plate_api.py
+     → http://127.0.0.1:8001/docs 에서 버튼으로 바로 테스트 가능
+     ※ 훈석 주차면 API(onnx.py)는 8000번, 번호판 API는 8001번
+
+ 다른 터미널에서 테스트:
+     python 구현승/test_plate_api.py
+
+ 주소
+     GET  /plate/health   서버 상태
+     POST /plate/image    사진 1장 (form-data: file)      → 가장 가까운 차 번호판
+     POST /plate/frames   사진 여러 장 (form-data: files) → 투표로 확정 (더 정확, 추천)
+     POST /plate/video    영상 1개 (form-data: file)      → 들어온 순서대로 차마다 번호
+
+ 응답 예 (image):
+     {"번호판": "12가3456", "상태": "OK", "탐지신뢰도": 0.93, "좌표": [604, 390, 667, 406], "탐지개수": 1}
+ 상태: OK(확정) / NEEDS_CHECK(관리자 확인 필요) / NOT_FOUND(번호판 없음)
+ 번호판은 띄어쓰기 없이 돌려줌 (12가3456)
+
+
+--------------------------------------------------------------
+ 자주 나는 오류
+--------------------------------------------------------------
+ - 영상을 못 열었어요       → 구현승\video 에 영상 파일이 있는지 확인
+ - 파일을 찾을 수 없음      → BASE 경로 확인 / 터미널 위치가 main_project_python 인지 확인
+ - No module named ...     → .venv\Scripts\activate 안 켰거나 pip install 안 함
+ - CUDA 관련 오류 / 너무 느림 → GPU 버전 torch 설치 확인:
+     python -c "import torch; print(torch.cuda.is_available())"   (True 여야 GPU 사용)
+
+
+--------------------------------------------------------------
+ 결과 요약 (발표용)
+--------------------------------------------------------------
+ - YOLO 번호판 탐지 (YOLOv8n): mAP50 0.970 → 영상 추가 학습 후 1.0 / YOLO26n: 학습 후 기록
+ - OCR: 27.8% → 72.2% (전이학습)
+ - 영상: 1번 차 2프레임에 고정, 2번 차 97프레임에 고정
+         한 장씩 정답률 약 74% → 투표로 두 대 모두 정답 (12가3456, 34바5678)
+ - 번호판 저장 형식: 띄어쓰기 없이 (예: 12가3456)
