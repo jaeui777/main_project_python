@@ -12,3 +12,9 @@ __pycache__/
 # YOLO 학습 결과·가중치 (용량 큼)
 runs/
 *.pt
+*.pth
+*.onnx
+
+# 영상 (용량 큼)
+*.mp4
+*.mov
