@@ -12,6 +12,9 @@ __pycache__/
 # YOLO 학습 결과·가중치 (용량 큼)
 runs/
 *.pt
+
+*wook\ignore
+*gitignore
 *.pth
 *.onnx
 
