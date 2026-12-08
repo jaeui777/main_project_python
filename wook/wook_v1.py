@@ -1,5 +1,6 @@
 """Track vehicles and check user-defined parking spaces in a video."""
 
+from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass
 from math import dist, isfinite
@@ -13,17 +14,19 @@ from uuid import UUID, uuid4
 import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from PIL import Image, ImageDraw, ImageFont
-from pydantic import BaseModel, FiniteFloat, Json
+from pydantic import BaseModel, BeforeValidator, FiniteFloat
+from pydantic_core import from_json
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-MODEL_PATH = PROJECT_ROOT / "model" / "yolo11n.pt"
+MODEL_PATH = PROJECT_ROOT / "model" / "yolo11m.pt"
 RESULT_DIR = PROJECT_ROOT / "runs" / "parking"
 VEHICLE_CLASSES = [2, 3, 5, 7]  # COCO car, motorcycle, bus, truck
 SAMPLE_INTERVAL_SECONDS = 1.0
 PARKING_SECONDS = 3.0
+TRACK_LOST_GRACE_SECONDS = 0.3
 MOVEMENT_THRESHOLD_PX = 7.0
 WRONG_PARKING_MESSAGE = "잘못 주차 되었습니다"
 AVAILABLE_COLOR = (0, 200, 0)
@@ -38,7 +41,7 @@ Point = tuple[FiniteFloat, FiniteFloat]
 ParkingSpaces = dict[str, tuple[Point, Point, Point, Point]]
 PARKING_SPACES_EXAMPLE = '{"A01":[[100,100],[300,100],[300,400],[100,400]]}'
 
-app = FastAPI(title="주차 인식 API")
+app = FastAPI(title="주차 인식 API", docs_url="/swagger")
 
 
 class ParkingEvent(BaseModel):
@@ -69,6 +72,10 @@ class VehicleState:
     anchor: Point = (0, 0)
     still_since: float = 0.0
     last_sample: float = 0.0
+    tracker_id: int = -1
+    last_seen: float = 0.0
+    last_point: Point = (0, 0)
+    missing: bool = False
 
     def update(self, point: Point, spaces: frozenset[str], video_time: float) -> bool:
         """Update occupancy and return whether a new parking event was confirmed."""
@@ -105,7 +112,10 @@ def occupied_candidates(
     x1, y1, x2, y2 = box
     # 차량 상부가 뒤쪽 주차면을 가리는 영향을 줄이기 위해 하단 1/4을 사용한다.
     base_top = y2 - (y2 - y1) / 4
-    footprint = np.array([(x1, base_top), (x2, base_top), (x2, y2), (x1, y2)], dtype=np.float32)
+    footprint = np.array(
+        [(x1, base_top), (x2, base_top), (x2, y2), (x1, y2)],
+        dtype=np.float32,
+    )
     return frozenset(
         space_id
         for space_id, polygon in spaces.items()
@@ -124,7 +134,10 @@ def draw_vehicle(frame, box, vehicle_id: int, state: VehicleState) -> None:
             status = "INCORRECT PARKING" if len(state.confirmed_spaces) > 1 else "PARKED"
         label = f"{label} | {status}"
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-    cv2.putText(frame, label, (x1, max(18, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+    cv2.putText(
+        frame, label, (x1, max(18, y1 - 6)),
+        cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2,
+    )
 
 
 def draw_parking_spaces(
@@ -170,9 +183,13 @@ def analyze_parking(
         space_id: cv2.convexHull(np.array(corners, dtype=np.float32))
         for space_id, corners in parking_spaces.items()
     }
-    outlines = {space_id: np.rint(polygon).astype(np.int32) for space_id, polygon in spaces.items()}
+    outlines = {
+        space_id: np.rint(polygon).astype(np.int32)
+        for space_id, polygon in spaces.items()
+    }
     font = ImageFont.truetype("malgun.ttf", 18) if any(not space_id.isascii() for space_id in spaces) else None
     states: dict[int, VehicleState] = {}
+    tracker_to_vehicle: dict[int, int] = {}
     vehicle_ids: set[int] = set()
     history: list[ParkingEvent] = []
     wrong_vehicle_ids: set[int] = set()
@@ -185,12 +202,15 @@ def analyze_parking(
         fps = capture.get(cv2.CAP_PROP_FPS)
         frame_interval = 1 / fps
         height, width = frame.shape[:2]
-        writer = cv2.VideoWriter(str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height))
+        writer = cv2.VideoWriter(
+            str(output_path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (width, height),
+        )
         resources.callback(writer.release)
 
         MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
         model = YOLO(str(MODEL_PATH))
         video_time = -frame_interval
+
         while ok:
             timestamp = capture.get(cv2.CAP_PROP_POS_MSEC) / 1000
             video_time = timestamp if isfinite(timestamp) and timestamp > video_time else video_time + frame_interval
@@ -199,26 +219,95 @@ def analyze_parking(
                 device="cpu", verbose=False,
             )[0]
             boxes = result.boxes
-            visible_states = {}
-            unavailable = set()
+            detections = []
+
             if boxes is not None and boxes.id is not None:
-                for vehicle_id, box in zip(boxes.id.int().cpu().tolist(), boxes.xyxy.cpu().tolist()):
+                track_ids = boxes.id.int().cpu().tolist()
+                for tracker_id, box in zip(track_ids, boxes.xyxy.cpu().tolist()):
                     x1, _, x2, y2 = box
                     point = ((x1 + x2) / 2, y2)
-                    state = states.get(vehicle_id) or VehicleState()
-                    new_event = state.update(point, occupied_candidates(box, spaces), video_time)
-                    if new_event and len(state.occupied_spaces) == 1:
-                        history.append(ParkingEvent(
-                            vehicle_id=vehicle_id, parking_space_id=next(iter(state.occupied_spaces)),
-                        ))
-                    elif new_event:
-                        wrong_vehicle_ids.add(vehicle_id)
-                    vehicle_ids.add(vehicle_id)
+                    detections.append((tracker_id, box, point, occupied_candidates(box, spaces)))
+
+            seen_ids = {
+                tracker_to_vehicle[tracker_id]
+                for tracker_id, _, _, _ in detections
+                if tracker_id in tracker_to_vehicle
+            }
+            recently_lost = {
+                vehicle_id: state
+                for vehicle_id, state in states.items()
+                if vehicle_id not in seen_ids
+                and video_time - state.last_seen <= TRACK_LOST_GRACE_SECONDS + TIME_TOLERANCE
+            }
+
+            # 새 추적 ID는 주차면 구성이 같고 위치가 가까운 차량과 비교한다.
+            candidates = {
+                tracker_id: [
+                    vehicle_id
+                    for vehicle_id, state in recently_lost.items()
+                    if state.candidate_spaces == space_ids
+                    and dist(point, state.last_point) < MOVEMENT_THRESHOLD_PX
+                ]
+                for tracker_id, _, point, space_ids in detections
+                if tracker_id not in tracker_to_vehicle
+            }
+            match_counts = Counter(
+                vehicle_id for matches in candidates.values() for vehicle_id in matches
+            )
+
+            visible_states = {}
+            for tracker_id, box, point, space_ids in detections:
+                vehicle_id = tracker_to_vehicle.get(tracker_id)
+                if vehicle_id is None:
+                    matches = candidates[tracker_id]
+                    if len(matches) == 1 and match_counts[matches[0]] == 1:
+                        vehicle_id = matches[0]
+                        tracker_to_vehicle.pop(states[vehicle_id].tracker_id, None)
+                    else:
+                        vehicle_id = tracker_id
+                        if vehicle_id in vehicle_ids:
+                            vehicle_id = max(vehicle_ids) + 1
+                    tracker_to_vehicle[tracker_id] = vehicle_id
+
+                state = states.get(vehicle_id) or VehicleState()
+                if state.missing:
+                    gap = video_time - state.last_seen
+                    if gap > TRACK_LOST_GRACE_SECONDS + TIME_TOLERANCE:
+                        state = VehicleState()
+                    else:
+                        # 관측이 끊긴 시간만큼 정지 시간 계산을 늦춘다.
+                        state.still_since += gap
+                        state.last_sample += gap
+                        state.missing = False
+
+                new_event = state.update(point, space_ids, video_time)
+                if new_event and len(state.occupied_spaces) == 1:
+                    history.append(ParkingEvent(
+                        vehicle_id=vehicle_id,
+                        parking_space_id=next(iter(state.occupied_spaces)),
+                    ))
+                elif new_event:
+                    wrong_vehicle_ids.add(vehicle_id)
+
+                state.tracker_id = tracker_id
+                state.last_seen = video_time
+                state.last_point = point
+                vehicle_ids.add(vehicle_id)
+                visible_states[vehicle_id] = state
+                draw_vehicle(frame, box, vehicle_id, state)
+
+            # 짧게 가려진 차량은 마지막 점유를 유지한다.
+            for vehicle_id, state in recently_lost.items():
+                if vehicle_id not in visible_states:
+                    state.missing = True
                     visible_states[vehicle_id] = state
-                    unavailable.update(state.occupied_spaces)
-                    draw_vehicle(frame, box, vehicle_id, state)
 
             states = visible_states
+            unavailable = {
+                space_id
+                for state in states.values()
+                for space_id in state.occupied_spaces
+            }
             draw_parking_spaces(frame, outlines, unavailable, font)
             writer.write(frame)
             ok, frame = capture.read()
@@ -234,6 +323,12 @@ def analyze_parking(
     )
 
 
+@app.get("/docs", include_in_schema=False)
+def parking_docs() -> HTMLResponse:
+    page = Path(__file__).with_name("parking_docs.html")
+    return HTMLResponse(page.read_text(encoding="utf-8"), headers={"Cache-Control": "no-store"})
+
+
 @app.post("/check", summary="영상에서 주차 상태 확인")
 def check_parking(
     request: Request,
@@ -242,7 +337,8 @@ def check_parking(
         File(description="주차 상태를 확인할 영상", json_schema_extra={"format": "binary"}),
     ],
     parking_spaces: Annotated[
-        Json[ParkingSpaces],
+        ParkingSpaces,
+        BeforeValidator(from_json, json_schema_input_type=str),
         Form(
             description=f"주차면 ID별 원본 영상의 픽셀 좌표 4개를 JSON으로 입력. 예시 `{PARKING_SPACES_EXAMPLE}`",
             examples=[PARKING_SPACES_EXAMPLE],
@@ -251,6 +347,7 @@ def check_parking(
 ) -> ParkingResponse:
     video_id = uuid4()
     RESULT_DIR.mkdir(parents=True, exist_ok=True)
+
     with TemporaryDirectory(dir=RESULT_DIR) as directory:
         input_path = Path(directory) / "input.mp4"
         annotated_path = Path(directory) / "annotated.mp4"
@@ -273,7 +370,11 @@ def check_parking(
     responses={200: {"content": {"video/mp4": {"schema": {"type": "string", "format": "binary"}}}}},
 )
 def download_video(video_id: UUID) -> FileResponse:
-    return FileResponse(RESULT_DIR / f"{video_id}.mp4", media_type="video/mp4", filename=f"parking-{video_id}.mp4")
+    return FileResponse(
+        RESULT_DIR / f"{video_id}.mp4",
+        media_type="video/mp4",
+        filename=f"parking-{video_id}.mp4",
+    )
 
 
 def main() -> None:
@@ -288,8 +389,8 @@ if __name__ == "__main__":
 
 # 주차 시간은 영상 시간 3초를 기준으로 했다. 카메라와 주차장에 맞춰 조정할지 결정해야 한다.
 # 한 차가 주차면을 벗어났다가 다시 주차하면 이력에 한 건 더 쌓인다. 출차 시각도 남길지 결정해야 한다.
-# 결과의 차량 ID는 영상 한 편에서만 유효하다. 가림이나 재진입으로 추적 ID가 바뀌면 다른 차량으로 집계될 수 있다.
-# 차량이 잠시 탐지되지 않으면 점유가 바로 풀린다. 가림을 허용할 시간과 마지막 프레임에서 가려진 차량의 처리를 정해야 한다.
+# 결과의 차량 ID는 영상 한 편에서만 유효하다. 0.3초를 넘겨 사라지거나 연결 후보가 여러 대면 새 ID로 집계될 수 있다.
+# 차량 추적이 끊기면 마지막 점유를 0.3초까지 유지한다. 이 구간에 영상이 끝나면 마지막 점유가 결과에 남는다.
 # 종료 직전에 멈춰 3초를 채우지 못한 차량은 점유 이력에 포함되지 않는다. 이런 주차면을 예약 또는 점유 중으로 볼지 정해야 한다.
 # 한 차량이 두 면과 조금만 겹쳐도 잘못된 주차로 잡힐 수 있다. 최소 겹침 면적과 하단 영역 높이는 카메라 각도에 맞춰 결정해야 한다.
 # 화면 밖 좌표, 중복 꼭짓점, 볼록하지 않은 주차면, 중복 주차면 ID는 입력 검증 방식을 정해야 한다.
