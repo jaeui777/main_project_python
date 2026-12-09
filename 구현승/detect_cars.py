@@ -5,6 +5,7 @@
 # 실행: python 구현승/detect_cars.py   → 다음에 python 구현승/read_car_plates.py
 #
 # 영상은 구현승/video/에 있음 (한글 경로는 video_io.py가 알아서 처리)
+# 어떤 영상을 쓸지는 demo_videos.py에서 정함 (기본: 입구 영상 lpr_entry.mp4)
 import os
 import shutil
 
@@ -15,6 +16,7 @@ import torch
 import torchvision
 from ultralytics import YOLO
 
+from demo_videos import ANSWERS, LABELS, MAX_CARS, NAME, VIDEO_IN, WORK_W
 from video_io import VideoOut, open_video
 
 HERE = os.path.dirname(os.path.abspath(__file__))   # 이 파일이 있는 폴더 (구현승)
@@ -25,17 +27,13 @@ WEIGHTS = next((p for p in (os.path.join(BASE, 'results', '현승', n, 'weights'
                 if os.path.exists(p)), None)
 if WEIGHTS is None:
     raise SystemExit('학습된 번호판 YOLO가 없어요. 먼저 python 구현승/plate_detect_train.py 를 실행하세요.')
-LABELS = os.path.join(HERE, 'video', 'video_plate_labels.csv')   # 정답 박스 (채점용)
-VIDEO_IN = os.path.join(HERE, 'video', 'korean_plate_demo.mp4')   # 번호판을 한국식으로 바꾼 영상 (차 2대)
-VIDEO_OUT = os.path.join(HERE, 'video', 'cars_result.mp4')
-SAVE_DIR = os.path.join(BASE, 'results', '현승', 'video_cars')
+VIDEO_OUT = os.path.join(HERE, 'video', f'cars_result_{NAME}.mp4')
+SAVE_DIR = os.path.join(BASE, 'results', '현승', 'video_cars', NAME)
 
-WORK_W = 1920          # 영상 폭 (정답 박스 좌표와 같은 크기로 처리)
 TILE = 640             # 조각 크기 (번호판이 크게 보이게 확대해서 찾기)
 CONF = 0.4             # 이 점수 이상만 번호판으로 인정
 START_FRAMES = 3       # 연속으로 이만큼 잡혀야 그 차로 고정 (우연한 오탐지 방지)
 LOST_FRAMES = 15       # 고정한 번호판이 이만큼 연속으로 안 보이면 차가 나간 것으로 판단
-MAX_CARS = 2           # 최대 몇 대까지 순서대로 처리할지
 COLORS = [(0, 0, 255), (255, 0, 0), (0, 200, 0), (0, 200, 255)]
 
 
@@ -90,6 +88,7 @@ def follow(prev, dets):
 if __name__ == '__main__':
     crop_root = os.path.join(SAVE_DIR, 'crops')
     shutil.rmtree(crop_root, ignore_errors=True)        # 이전 실행 결과와 섞이지 않게
+    print('시연 영상:', VIDEO_IN, f'(차 {MAX_CARS}대)', flush=True)
     print('사용 가중치:', WEIGHTS, flush=True)
     model = YOLO(WEIGHTS)
     cap = open_video(VIDEO_IN)
@@ -170,7 +169,7 @@ if __name__ == '__main__':
     df = pd.DataFrame(rows, columns=['car', 'frame', 'sec', 'x1', 'y1', 'x2', 'y2', 'conf'])
     os.makedirs(SAVE_DIR, exist_ok=True)
     df.to_csv(os.path.join(SAVE_DIR, 'cars_boxes.csv'), index=False, encoding='utf-8-sig')
-    shutil.copy(VIDEO_OUT, os.path.join(SAVE_DIR, 'cars_result.mp4'))
+    shutil.copy(VIDEO_OUT, os.path.join(SAVE_DIR, f'cars_result_{NAME}.mp4'))
     print(f'\n전체 {idx}프레임')
     for car, g in df.groupby('car'):
         print(f'  {car}번째 차: {len(g)}프레임 탐지, {g["sec"].min()}초 ~ {g["sec"].max()}초, '
@@ -181,7 +180,7 @@ if __name__ == '__main__':
         gt_all = pd.read_csv(LABELS)                   # 반쯤 가려진 것까지 전부 (엉뚱한 곳 판단용)
         gt = gt_all[gt_all['visible'] >= 0.6]
         print('\n[채점] 정답 박스와 겹침(IoU) 0.5 이상이면 맞게 찾은 것')
-        for car_no_, name in ((1, 'car1'), (2, 'car2')):
+        for car_no_, name in enumerate(ANSWERS, start=1):
             g = gt[gt['car'] == name]
             g_all = gt_all[gt_all['car'] == name]
             mine = df[df['car'] == car_no_].set_index('frame')

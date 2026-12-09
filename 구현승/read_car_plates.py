@@ -1,6 +1,6 @@
 # 영상 시연 마지막 단계: 차별 번호판 사진들을 전이학습한 OCR로 읽고, 차마다 여러 프레임 투표로 번호 확정
 # 먼저 detect_cars.py를 실행해서 차별 번호판 사진(crops/car1, car2 ...)을 만들어야 함
-# 실행: python 구현승/read_car_plates.py
+# 실행: python 구현승/read_car_plates.py   (영상·정답은 demo_videos.py 설정을 따름)
 import os
 import re
 from collections import Counter
@@ -11,12 +11,13 @@ import numpy as np
 import pandas as pd
 import torch
 
+from demo_videos import ANSWERS, NAME
+
 BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
-CROP_ROOT = os.path.join(BASE, 'results', '현승', 'video_cars', 'crops')
+CROP_ROOT = os.path.join(BASE, 'results', '현승', 'video_cars', NAME, 'crops')
 OCR_WEIGHTS = os.path.join(BASE, 'results', '현승', 'ocr_finetune', 'best_ocr.pth')
 LABEL_DIR = os.path.join(BASE, '01_ocr_plate_aihub')
-SAVE_CSV = os.path.join(BASE, 'results', '현승', 'video_cars', 'ocr_votes.csv')
-ANSWERS = {'car1': '12가3456', 'car2': '34바5678'}   # 영상의 정답 (들어온 순서)
+SAVE_CSV = os.path.join(BASE, 'results', '현승', 'video_cars', NAME, 'ocr_votes.csv')
 
 IMG_H, IMG_W = 64, 256       # ocr_finetune.py와 똑같은 전처리
 NEW = re.compile(r'^\d{2,3}[가-힣]\d{4}$')
@@ -53,6 +54,7 @@ if __name__ == '__main__':
 
     # 3. 차마다, 프레임마다 읽기
     rows = []
+    print('시연 영상:', NAME, '/ 정답:', ' → '.join(ANSWERS.values()), flush=True)
     cars = sorted(d for d in os.listdir(CROP_ROOT) if d.startswith('car'))
     with torch.no_grad():
         for car in cars:

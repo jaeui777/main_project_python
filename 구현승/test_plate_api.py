@@ -11,7 +11,7 @@ from video_io import open_video
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 URL = 'http://127.0.0.1:8001/plate'
-VIDEO = os.path.join(HERE, 'video', 'korean_plate_demo.mp4')
+VIDEO = os.path.join(HERE, 'video', 'lpr_entry.mp4')   # 입구 단속카메라 영상 (차 3대)
 
 
 def show(title, r):
@@ -38,6 +38,6 @@ if __name__ == '__main__':
     files = [('files', (f'f{i}.jpg', b, 'image/jpeg')) for i, b in frames.items()]
     show('frames (1번 차 6장)', requests.post(f'{URL}/frames', files=files))
 
-    # 3) 영상 전체 (정답 12가3456 → 34바5678)
+    # 3) 영상 전체 (정답 12가3456 → 34바5678 → 78나9012)
     with open(VIDEO, 'rb') as f:
         show('video', requests.post(f'{URL}/video', files={'file': ('demo.mp4', f, 'video/mp4')}))

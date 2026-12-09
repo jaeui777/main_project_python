@@ -11,19 +11,19 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
 
+from demo_videos import NAME, VIDEO_IN, WORK_W
 from video_io import VideoOut, open_video
 
 HERE = os.path.dirname(os.path.abspath(__file__))   # 이 파일이 있는 폴더 (구현승)
 BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
-RESULT = os.path.join(BASE, 'results', '현승', 'video_cars')
+RESULT = os.path.join(BASE, 'results', '현승', 'video_cars', NAME)
 BOXES = os.path.join(RESULT, 'cars_boxes.csv')
 VOTES = os.path.join(RESULT, 'ocr_votes.csv')
-VIDEO_IN = os.path.join(HERE, 'video', 'korean_plate_demo.mp4')
-VIDEO_OUT = os.path.join(HERE, 'video', 'cars_ocr_result.mp4')
+VIDEO_OUT = os.path.join(HERE, 'video', f'cars_ocr_result_{NAME}.mp4')
 FONT = r'C:\Windows\Fonts\malgunbd.ttf'      # 한글 글씨용 (맑은 고딕 굵게)
 if not os.path.exists(FONT):
     FONT = r'C:\Windows\Fonts\malgun.ttf'
-WORK_W = 1920          # detect_cars.py와 같은 폭
+K = max(0.6, WORK_W / 1920)   # 글씨·상자 크기 비율 (작은 영상이면 작게)
 COLORS = {1: (255, 60, 60), 2: (60, 120, 255), 3: (60, 200, 60)}   # RGB
 
 
@@ -42,8 +42,8 @@ if __name__ == '__main__':
     by_frame = {f: g for f, g in df.groupby('frame')}
     n_frames = df.groupby('car')['frame'].count().to_dict()   # 차별 전체 탐지 프레임 수
 
-    font_big = ImageFont.truetype(FONT, 40)
-    font_mid = ImageFont.truetype(FONT, 30)
+    font_big = ImageFont.truetype(FONT, int(40 * K))
+    font_mid = ImageFont.truetype(FONT, int(30 * K))
     cap = open_video(VIDEO_IN)
     if not cap.isOpened():
         raise SystemExit(f'영상을 못 열었어요: {VIDEO_IN}')
@@ -66,14 +66,14 @@ if __name__ == '__main__':
         for _, r in by_frame.get(idx, pd.DataFrame()).iterrows():
             car = int(r['car'])
             color = COLORS.get(car, (255, 200, 0))
-            d.rectangle([r['x1'], r['y1'], r['x2'], r['y2']], outline=color, width=4)
+            d.rectangle([r['x1'], r['y1'], r['x2'], r['y2']], outline=color, width=max(2, int(4 * K)))
             text = str(r['pred']) if isinstance(r['pred'], str) else '?'
             mark = '' if r['valid_format'] == True else ' (형식X)'
             label = f'{car}번 차  {text}{mark}'
             tw = d.textlength(label, font=font_mid)
-            y = max(0, r['y1'] - 45)
-            d.rectangle([r['x1'], y, r['x1'] + tw + 16, y + 42], fill=color)
-            d.text((r['x1'] + 8, y + 3), label, font=font_mid, fill=(255, 255, 255))
+            y = max(0, r['y1'] - int(45 * K))
+            d.rectangle([r['x1'], y, r['x1'] + tw + 16, y + int(42 * K)], fill=color)
+            d.text((r['x1'] + 8, y + int(3 * K)), label, font=font_mid, fill=(255, 255, 255))
             seen[car] += 1
             tally.setdefault(car, Counter())
             if r['valid_format'] == True:
@@ -89,13 +89,13 @@ if __name__ == '__main__':
             status = '확정' if cnt >= need else f'투표 중 {cnt}/{need}'
             lines.append((car, f'{car}번 차  {pretty(best)}   [{status}]'))
         if lines:
-            h = 20 + 52 * len(lines)
+            h = int((20 + 52 * len(lines)) * K)
             overlay = Image.new('RGBA', img.size, (0, 0, 0, 0))
-            ImageDraw.Draw(overlay).rectangle([20, 20, 760, 20 + h], fill=(0, 0, 0, 160))
+            ImageDraw.Draw(overlay).rectangle([20, 20, 20 + int(740 * K), 20 + h], fill=(0, 0, 0, 160))
             img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
             d = ImageDraw.Draw(img)
             for i, (car, t) in enumerate(lines):
-                d.text((40, 32 + 52 * i), t, font=font_big, fill=COLORS.get(car, (255, 200, 0)))
+                d.text((40, int(32 + 52 * i * K)), t, font=font_big, fill=COLORS.get(car, (255, 200, 0)))
 
         writer.write(cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR))
         idx += 1
@@ -104,7 +104,7 @@ if __name__ == '__main__':
 
     cap.release()
     writer.release()
-    shutil.copy(VIDEO_OUT, os.path.join(RESULT, 'cars_ocr_result.mp4'))
+    shutil.copy(VIDEO_OUT, os.path.join(RESULT, f'cars_ocr_result_{NAME}.mp4'))
     print('\n최종 결과')
     for car in sorted(tally):
         best, cnt = tally[car].most_common(1)[0]
