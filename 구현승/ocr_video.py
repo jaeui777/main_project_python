@@ -24,6 +24,7 @@ FONT = r'C:\Windows\Fonts\malgunbd.ttf'      # 한글 글씨용 (맑은 고딕 �
 if not os.path.exists(FONT):
     FONT = r'C:\Windows\Fonts\malgun.ttf'
 K = max(0.6, WORK_W / 1920)   # 글씨·상자 크기 비율 (작은 영상이면 작게)
+TOP = 50                      # 투표 패널 위치 (왼쪽 위 카메라 이름과 안 겹치게)
 COLORS = {1: (255, 60, 60), 2: (60, 120, 255), 3: (60, 200, 60)}   # RGB
 
 
@@ -91,11 +92,11 @@ if __name__ == '__main__':
         if lines:
             h = int((20 + 52 * len(lines)) * K)
             overlay = Image.new('RGBA', img.size, (0, 0, 0, 0))
-            ImageDraw.Draw(overlay).rectangle([20, 20, 20 + int(740 * K), 20 + h], fill=(0, 0, 0, 160))
+            ImageDraw.Draw(overlay).rectangle([20, TOP, 20 + int(740 * K), TOP + h], fill=(0, 0, 0, 160))
             img = Image.alpha_composite(img.convert('RGBA'), overlay).convert('RGB')
             d = ImageDraw.Draw(img)
             for i, (car, t) in enumerate(lines):
-                d.text((40, int(32 + 52 * i * K)), t, font=font_big, fill=COLORS.get(car, (255, 200, 0)))
+                d.text((40, TOP + int((12 + 52 * i) * K)), t, font=font_big, fill=COLORS.get(car, (255, 200, 0)))
 
         writer.write(cv2.cvtColor(np.array(img), cv2.COLOR_RGB2BGR))
         idx += 1
