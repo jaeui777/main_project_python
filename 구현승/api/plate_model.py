@@ -18,12 +18,11 @@ import pandas as pd
 import torch
 from ultralytics import YOLO
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-from detect_cars import (BASE, LOST_FRAMES, START_FRAMES, TILE, WEIGHTS,  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
+from demo.detect_cars import (BASE, LOST_FRAMES, START_FRAMES, TILE, WEIGHTS,  # noqa: E402
                          detect, follow, iou)
-from read_car_plates import NEW, OLD, OCR_WEIGHTS, to_tensor  # noqa: E402
-from video_io import open_video  # noqa: E402
+from demo.read_car_plates import NEW, OLD, OCR_WEIGHTS, to_tensor  # noqa: E402
+from common.video_io import open_video  # noqa: E402
 
 LABEL_DIR = os.path.join(BASE, '01_ocr_plate_aihub')
 MAX_W = 1920            # 이보다 큰 사진·영상은 줄여서 처리

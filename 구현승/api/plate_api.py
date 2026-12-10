@@ -1,5 +1,5 @@
 # 번호판 인식 API 서버 (FastAPI) - 스프링이 사진/영상을 보내면 번호판 번호를 돌려줌
-# 실행 (main_project_python 폴더에서):  python 구현승/plate_api.py
+# 실행 (main_project_python 폴더에서):  python 구현승/api/plate_api.py
 #   → http://127.0.0.1:8001/docs 에서 바로 테스트 가능 (훈석 주차면 API는 8000번, 이건 8001번)
 #
 # 주소
@@ -22,9 +22,8 @@ import uvicorn
 from fastapi import APIRouter, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-from plate_model import PlateRecognizer  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
+from api.plate_model import PlateRecognizer  # noqa: E402
 
 PORT = 8001
 router = APIRouter(prefix='/plate', tags=['번호판'])

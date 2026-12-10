@@ -1,12 +1,26 @@
 ==============================================================
  왔어? 번호판 탐지 + OCR 실행 방법 (구현승 폴더)
- 담당: 현승   /   마지막 수정: 2026-12-09
+ 담당: 현승   /   마지막 수정: 2026-12-10
 ==============================================================
 
 [전체 흐름]
   영상 → YOLO 번호판 위치 탐지 → 첫 번째 차부터 순서대로 추적 → 번호판 자르기
        → OCR(전이학습)로 글자 읽기 → 형식 검사 + 여러 프레임 투표 → 최종 번호 확정
 
+
+--------------------------------------------------------------
+ 폴더 구조 (12/10 정리)
+--------------------------------------------------------------
+ 구현승/
+ ├─ run.py              실행 메뉴 (이것만 실행하면 됨, .venv 자동 사용)
+ ├─ 실행방법.txt
+ ├─ common/  공통      data_paths.py(데이터 위치) · video_io.py(한글 경로 영상) · demo_videos.py(시연 영상 목록)
+ ├─ train/   학습      plate_detect_train · ocr_train_csv · ocr_eval · ocr_finetune · video_finetune
+ ├─ demo/    영상 시연 detect_cars(탐지·추적) → read_car_plates(OCR 투표) → ocr_video(결과 영상)
+ ├─ api/     API 서버  plate_model(모델 묶음) · plate_api(FastAPI 8001번, 스프링 연동)
+ ├─ tests/   테스트    test_lpr_videos · test_plate_api · test_spring_plate · test_spring_register
+ └─ video/   시연 영상과 정답 라벨
+ ※ 파일을 직접 실행할 때는 main_project_python 폴더에서: python 구현승/폴더/파일.py
 
 --------------------------------------------------------------
  0. 처음 한 번만: 환경 준비
@@ -29,10 +43,15 @@
      - 구현승\video\korean_plate_demo.mp4 (시연 영상, 번호판을 한국식으로 바꾼 차 2대)
      - 구현승\video\lpr_entry.mp4, lpr_exit.mp4 (입구·출구 단속카메라 시점, 차 3대)
 
- (5) 경로 바꾸기 ★중요★
-     각 .py 파일 위쪽의 BASE 를 내 컴퓨터의 차곡 데이터 위치로 수정
-       BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'   ← 이 줄
-     ※ 폴더 이름이 한글(구현승)이어도 됨: 영상은 video_io.py가 영어 임시 경로로 복사해서 처리
+ (5) 데이터 폴더 두기 (코드는 안 고쳐도 됨, 팀원 모두 같은 경로)
+     C:\chagokdata 폴더를 만들고 현승에게 받은 데이터(모델 + 글자 목록, 약 43MB)를 그대로 넣음
+       C:\chagokdata\results\현승\... 구조 그대로
+     → 코드가 data_paths.py 에서 C:\chagokdata 를 사용
+     다른 위치에 두었으면 PowerShell에서: $env:CHAGOK_DATA="폴더 경로"
+     어느 폴더를 쓰는지 확인: python 구현승/common/data_paths.py
+     ※ 다시 학습(1~3번)할 때는 원본 데이터(AI Hub 사진, 05_detect_plate_merged)가 필요
+        C:\chagokdata 에 없으면 바탕화면\차곡 데이터 를 사용
+        학습 결과(새 모델)를 시연에 쓰려면 C:\chagokdata\results\현승 에도 복사
 
 
 --------------------------------------------------------------
@@ -41,18 +60,18 @@
  ※ 학습 결과(가중치)는 차곡 데이터\results\현승\ 에 있음. 받았으면 다시 할 필요 없음.
 
  1) 번호판 위치 YOLO 전이학습 - 최신 YOLO26n 사용 (약 20~30분, GPU 기준)
-     python 구현승/plate_detect_train.py
+     python 구현승/train/plate_detect_train.py
      → results\현승\plate_yolo26\weights\best.pt
        (예전 YOLOv8n 결과: plate_baseline, mAP50 0.970)
 
  2) OCR 전이학습
-     python 구현승/ocr_train_csv.py      # 학습용 정답표 만들기 (8만 장, 몇 분)
-     python 구현승/ocr_eval.py           # 학습 전 기본 OCR 정확도 (27.8%)
-     python 구현승/ocr_finetune.py       # OCR 전이학습 (1시간 이상)
+     python 구현승/train/ocr_train_csv.py      # 학습용 정답표 만들기 (8만 장, 몇 분)
+     python 구현승/train/ocr_eval.py           # 학습 전 기본 OCR 정확도 (27.8%)
+     python 구현승/train/ocr_finetune.py       # OCR 전이학습 (1시간 이상)
      → results\현승\ocr_finetune\best_ocr.pth  (정확도 72.2%)
 
  3) 시연 영상으로 YOLO 추가 전이학습 (약 10분)
-     python 구현승/video_finetune.py
+     python 구현승/train/video_finetune.py
      → results\현승\plate_video_ft26\weights\best.pt   (YOLO26 기준, 예전 YOLOv8은 plate_video_ft)
      ※ run.py 6번(yolo26)으로 1)과 3)을 한 번에 실행 가능
 
@@ -70,23 +89,23 @@
      ※ run.py는 .venv를 안 켜도 알아서 .venv 파이썬으로 실행됨
 
  4) 번호판 탐지 + 첫 번째 차 → 다음 차 순서대로 추적
-     python 구현승/detect_cars.py
+     python 구현승/demo/detect_cars.py
      → 구현승\video\cars_result_entry.mp4 (박스 그린 영상)
      → results\현승\video_cars\entry\crops\car1, car2, car3 (차별 번호판 사진)
 
  5) OCR로 번호 읽기 + 투표
-     python 구현승/read_car_plates.py
+     python 구현승/demo/read_car_plates.py
      → 1번 차 12가3456 / 2번 차 34바5678 / 3번 차 78나9012 가 나오면 성공
 
  6) OCR 결과를 영상에 표시 (발표 시연용)
-     python 구현승/ocr_video.py
+     python 구현승/demo/ocr_video.py
      → 구현승\video\cars_ocr_result_entry.mp4
 
  출구 영상만 따로 돌리고 싶으면 (PowerShell):
      $env:DEMO='exit'
-     python 구현승/detect_cars.py
-     python 구현승/read_car_plates.py
-     python 구현승/ocr_video.py
+     python 구현승/demo/detect_cars.py
+     python 구현승/demo/read_car_plates.py
+     python 구현승/demo/ocr_video.py
      Remove-Item Env:DEMO          ← 다시 입구 영상으로 돌아가기
      → 결과 이름이 _exit 로 끝남 (cars_ocr_result_exit.mp4)
 
@@ -95,12 +114,12 @@
  7. 번호판 인식 API 서버 (스프링 연동용)
 --------------------------------------------------------------
  서버 켜기 (켜둔 채로 둠, 모델 불러오는 데 10~20초):
-     python 구현승/plate_api.py
+     python 구현승/api/plate_api.py
      → http://127.0.0.1:8001/docs 에서 버튼으로 바로 테스트 가능
      ※ 훈석 주차면 API(onnx.py)는 8000번, 번호판 API는 8001번
 
  다른 터미널에서 테스트:
-     python 구현승/test_plate_api.py   (입구 영상 lpr_entry.mp4로 테스트)
+     python 구현승/tests/test_plate_api.py   (입구 영상 lpr_entry.mp4로 테스트)
 
  주소
      GET  /plate/health   서버 상태
@@ -125,7 +144,7 @@
        (프레임별 번호판 좌표: lpr_entry_labels.csv, lpr_exit_labels.csv)
 
  실행 (.venv 켠 상태, 구현승 폴더에서):
-     python test_lpr_videos.py
+     python 구현승/tests/test_lpr_videos.py
      또는 python 구현승/run.py lpr  (메뉴 7번)
  → 두 영상 모두 결과: 성공 이 나오면 OK
  ※ API로 볼 때는 /plate/video 에 lpr_entry.mp4 를 올리면 같은 결과
@@ -141,7 +160,7 @@
    - PostgreSQL: DB chagok, 계정 root / 1234, 샘플 데이터(chagok_sample.sql) 한 번 넣기
    - ParkingRecordVideoService.java 는 jeongwoo 브랜치 버전이어야 함 (main 버전은 업로드에서 500 오류)
  켜는 순서: PostgreSQL → 번호판 서버(run.py 2번) → Spring(8080) → 테스트
- 실행: python 구현승/test_spring_plate.py   (admin01 / 1234 로그인 후 입구·출구 영상 업로드)
+ 실행: python 구현승/tests/test_spring_plate.py   (admin01 / 1234 로그인 후 입구·출구 영상 업로드)
  결과: 입구 12가3456 → 34바5678 → 78나9012, 출구 78나9012 → 34바5678 → 12가3456 전부 OK (각 약 33초)
 
 
@@ -149,7 +168,7 @@
  자주 나는 오류
 --------------------------------------------------------------
  - 영상을 못 열었어요       → 구현승\video 에 영상 파일이 있는지 확인
- - 파일을 찾을 수 없음      → BASE 경로 확인 / 터미널 위치가 main_project_python 인지 확인
+ - 파일을 찾을 수 없음      → python 구현승/common/data_paths.py 로 데이터 폴더 확인 / 터미널 위치가 main_project_python 인지 확인
  - No module named ...     → .venv\Scripts\activate 안 켰거나 pip install 안 함
                               (구현승 폴더 안이면 ..\.venv\Scripts\activate, 앞에 (.venv) 붙는지 확인)
  - CUDA 관련 오류 / 너무 느림 → GPU 버전 torch 설치 확인:

@@ -4,7 +4,7 @@
 #   (직접 바꿀 때 PowerShell: $env:DEMO='exit'  → 끝나면 Remove-Item Env:DEMO)
 import os
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+from common.data_paths import VIDEO_DIR
 
 DEMOS = {
     # 입구 단속카메라 (AGH 주차장 영상 + 한국 번호판 합성, 차 3대)
@@ -22,8 +22,8 @@ NAME = os.environ.get('DEMO', 'entry').lower()
 if NAME not in DEMOS:
     raise SystemExit(f'모르는 시연 영상이에요: {NAME} ({" / ".join(DEMOS)} 중 하나)')
 DEMO = DEMOS[NAME]
-VIDEO_IN = os.path.join(HERE, 'video', DEMO['video'])
-LABELS = os.path.join(HERE, 'video', DEMO['labels'])        # 정답 박스 (채점용)
+VIDEO_IN = os.path.join(VIDEO_DIR, DEMO['video'])
+LABELS = os.path.join(VIDEO_DIR, DEMO['labels'])        # 정답 박스 (채점용)
 WORK_W = DEMO['work_w']                                     # 이 폭으로 맞춰서 처리 (정답 박스와 같은 크기)
 ANSWERS = {f'car{i + 1}': a for i, a in enumerate(DEMO['answers'])}   # 들어온 순서대로 정답
 MAX_CARS = len(ANSWERS)

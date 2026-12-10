@@ -1,7 +1,7 @@
 # 차량 등록 승인 API 테스트 (Spring 8080이 켜져 있어야 함)
 #   회원 user01이 차 2대 등록 → 관리자 admin01이 대기 목록 확인 → 1대 승인, 1대 반려
-# 실행: python 구현승/test_spring_register.py
-#       python 구현승/test_spring_register.py pending   → 회원 차량 2대만 등록 (화면 확인용, 승인 대기로 남겨둠)
+# 실행: python 구현승/tests/test_spring_register.py
+#       python 구현승/tests/test_spring_register.py pending   → 회원 차량 2대만 등록 (화면 확인용, 승인 대기로 남겨둠)
 import random
 import sys
 

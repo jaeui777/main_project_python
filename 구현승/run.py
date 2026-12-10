@@ -24,10 +24,10 @@ HEALTH = 'http://127.0.0.1:8001/plate/health'
 DEMO_VIDEOS = ['entry', 'exit']   # 시연할 영상 (demo_videos.py 이름, 예전 영상은 'vienna')
 
 STEPS = {
-    'train': ['video_finetune.py'],
-    'yolo26': ['plate_detect_train.py', 'video_finetune.py'],
-    'demo': ['detect_cars.py', 'read_car_plates.py', 'ocr_video.py'],
-    'lpr': ['test_lpr_videos.py'],
+    'train': ['train/video_finetune.py'],
+    'yolo26': ['train/plate_detect_train.py', 'train/video_finetune.py'],
+    'demo': ['demo/detect_cars.py', 'demo/read_car_plates.py', 'demo/ocr_video.py'],
+    'lpr': ['tests/test_lpr_videos.py'],
 }
 
 
@@ -51,7 +51,7 @@ def server_ready():
 
 def api_test():
     print('\n========== API 서버 켜는 중 ==========', flush=True)
-    server = subprocess.Popen([PY, os.path.join(HERE, 'plate_api.py')])
+    server = subprocess.Popen([PY, os.path.join(HERE, 'api', 'plate_api.py')])
     try:
         for _ in range(180):                     # 모델 불러오는 동안 최대 3분 기다림
             if server.poll() is not None:
@@ -61,7 +61,7 @@ def api_test():
             time.sleep(1)
         else:
             raise SystemExit('API 서버가 3분 안에 준비되지 않았어요.')
-        run_script('test_plate_api.py')
+        run_script('tests/test_plate_api.py')
     finally:
         server.terminate()
         server.wait()
@@ -81,7 +81,7 @@ def main(choice):
     elif choice == 'demo':
         run_demo()
     elif choice == 'api':
-        subprocess.call([PY, os.path.join(HERE, 'plate_api.py')])
+        subprocess.call([PY, os.path.join(HERE, 'api', 'plate_api.py')])
     elif choice == 'test':
         api_test()
     elif choice == 'yolo26':

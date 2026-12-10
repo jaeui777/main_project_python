@@ -3,8 +3,9 @@
 # - 정답 박스: video_plate_labels.csv (합성할 때 번호판을 붙인 정확한 위치, car1 = 첫 번째 차, car2 = 다음 차)
 # - 탐지할 때처럼 640 조각으로 잘라서 학습 (작은 번호판도 크게 보이게)
 # - 5프레임마다 1장은 검증용으로 빼서 학습에 안 씀
-# 실행: python 구현승/video_finetune.py   → 다음에 python 구현승/detect_cars.py
+# 실행: python 구현승/train/video_finetune.py   → 다음에 python 구현승/demo/detect_cars.py
 import os
+import sys
 import random
 import shutil
 
@@ -14,16 +15,16 @@ import pandas as pd
 import torch
 from ultralytics import YOLO
 
-from video_io import VideoOut, open_video
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
+from common.data_paths import TRAIN_BASE as BASE, VIDEO_DIR   # 학습용 원본 데이터 (common/data_paths.py 에서 관리)
+from common.video_io import VideoOut, open_video
 
-HERE = os.path.dirname(os.path.abspath(__file__))   # 이 파일이 있는 폴더 (구현승)
-BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
 YOLO26_WEIGHTS = os.path.join(BASE, 'results', '현승', 'plate_yolo26', 'weights', 'best.pt')
 USE_26 = os.path.exists(YOLO26_WEIGHTS)       # YOLO26으로 학습한 게 있으면 그걸로 출발
 BASE_WEIGHTS = YOLO26_WEIGHTS if USE_26 else os.path.join(BASE, 'results', '현승', 'plate_baseline', 'weights', 'best.pt')
 RUN_NAME = 'plate_video_ft26' if USE_26 else 'plate_video_ft'
-VIDEO_IN = os.path.join(HERE, 'video', 'korean_plate_demo.mp4')   # 번호판을 한국식으로 바꾼 영상 (차 2대)
-LABELS = os.path.join(HERE, 'video', 'video_plate_labels.csv')
+VIDEO_IN = os.path.join(VIDEO_DIR, 'korean_plate_demo.mp4')   # 번호판을 한국식으로 바꾼 영상 (차 2대)
+LABELS = os.path.join(VIDEO_DIR, 'video_plate_labels.csv')
 DATA_DIR = os.path.join(BASE, 'results', '현승', 'video_dataset')
 SAVE_DIR = os.path.join(BASE, 'results', '현승')
 
@@ -144,4 +145,4 @@ if __name__ == '__main__':
         exist_ok=True,
     )
     print('\n새 가중치:', os.path.join(SAVE_DIR, RUN_NAME, 'weights', 'best.pt'))
-    print('다음: python 구현승/detect_cars.py (새 가중치를 자동으로 사용)')
+    print('다음: python 구현승/demo/detect_cars.py (새 가중치를 자동으로 사용)')

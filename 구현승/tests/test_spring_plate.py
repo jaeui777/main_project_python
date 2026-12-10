@@ -1,12 +1,12 @@
 # Spring 연동 테스트: 관리자 로그인 → /api/plate/entry, /api/plate/exit 에 영상 올리기
 # 먼저 켜둘 것: 번호판 서버(python 구현승/run.py → 2번), PostgreSQL, Spring(8080)
-# 실행: python 구현승/test_spring_plate.py
+# 실행: python 구현승/tests/test_spring_plate.py
 import os
 import time
 
 import requests
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 구현승 폴더
 SPRING = 'http://localhost:8080'
 LOGIN_ID, PASSWORD = 'admin01', '1234'     # 샘플 관리자 계정
 TESTS = [('entry', 'lpr_entry.mp4', ['12가3456', '34바5678', '78나9012']),
@@ -29,7 +29,7 @@ if __name__ == '__main__':
     # 3) 입구·출구 영상 올리기
     for direction, name, answer in TESTS:
         t = time.time()
-        with open(os.path.join(HERE, 'video', name), 'rb') as f:
+        with open(os.path.join(ROOT, 'video', name), 'rb') as f:
             r = requests.post(f'{SPRING}/api/plate/{direction}', headers=headers,
                               files={'file': (name, f, 'video/mp4')}, timeout=180)
         print(f'\n[{direction}] HTTP {r.status_code} ({time.time() - t:.1f}초)')

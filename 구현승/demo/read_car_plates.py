@@ -1,7 +1,8 @@
 # 영상 시연 마지막 단계: 차별 번호판 사진들을 전이학습한 OCR로 읽고, 차마다 여러 프레임 투표로 번호 확정
 # 먼저 detect_cars.py를 실행해서 차별 번호판 사진(crops/car1, car2 ...)을 만들어야 함
-# 실행: python 구현승/read_car_plates.py   (영상·정답은 demo_videos.py 설정을 따름)
+# 실행: python 구현승/demo/read_car_plates.py   (영상·정답은 demo_videos.py 설정을 따름)
 import os
+import sys
 import re
 from collections import Counter
 
@@ -11,9 +12,10 @@ import numpy as np
 import pandas as pd
 import torch
 
-from demo_videos import ANSWERS, NAME
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
+from common.demo_videos import ANSWERS, NAME
 
-BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
+from common.data_paths import BASE   # 데이터 폴더 위치는 common/data_paths.py 에서 관리
 CROP_ROOT = os.path.join(BASE, 'results', '현승', 'video_cars', NAME, 'crops')
 OCR_WEIGHTS = os.path.join(BASE, 'results', '현승', 'ocr_finetune', 'best_ocr.pth')
 LABEL_DIR = os.path.join(BASE, '01_ocr_plate_aihub')

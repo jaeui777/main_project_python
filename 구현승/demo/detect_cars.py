@@ -2,11 +2,12 @@
 # - 가장 가까운 차(가장 큰 번호판)를 고정하고, 그 차가 화면에서 나갈 때까지 그 번호판만 추적
 # - 차가 나가면 다음으로 잡히는 차를 새로 고정 (다른 차 번호판은 그동안 무시)
 # - 결과: 박스를 그린 영상, 차별 좌표 CSV, 차별 잘라낸 번호판 사진(crops/car1, car2 ...)
-# 실행: python 구현승/detect_cars.py   → 다음에 python 구현승/read_car_plates.py
+# 실행: python 구현승/demo/detect_cars.py   → 다음에 python 구현승/demo/read_car_plates.py
 #
 # 영상은 구현승/video/에 있음 (한글 경로는 video_io.py가 알아서 처리)
 # 어떤 영상을 쓸지는 demo_videos.py에서 정함 (기본: 입구 영상 lpr_entry.mp4)
 import os
+import sys
 import shutil
 
 import cv2
@@ -16,18 +17,18 @@ import torch
 import torchvision
 from ultralytics import YOLO
 
-from demo_videos import ANSWERS, LABELS, MAX_CARS, NAME, VIDEO_IN, WORK_W
-from video_io import VideoOut, open_video
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
+from common.data_paths import BASE, VIDEO_DIR   # 데이터 폴더 위치는 common/data_paths.py 에서 관리
+from common.demo_videos import ANSWERS, LABELS, MAX_CARS, NAME, VIDEO_IN, WORK_W
+from common.video_io import VideoOut, open_video
 
-HERE = os.path.dirname(os.path.abspath(__file__))   # 이 파일이 있는 폴더 (구현승)
-BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
 # 있는 것 중 위에서부터 사용: YOLO26(최신) 영상 학습 > YOLO26 > YOLOv8 영상 학습 > YOLOv8
 WEIGHT_CHOICES = ['plate_video_ft26', 'plate_yolo26', 'plate_video_ft', 'plate_baseline']
 WEIGHTS = next((p for p in (os.path.join(BASE, 'results', '현승', n, 'weights', 'best.pt') for n in WEIGHT_CHOICES)
                 if os.path.exists(p)), None)
 if WEIGHTS is None:
     raise SystemExit('학습된 번호판 YOLO가 없어요. 먼저 python 구현승/plate_detect_train.py 를 실행하세요.')
-VIDEO_OUT = os.path.join(HERE, 'video', f'cars_result_{NAME}.mp4')
+VIDEO_OUT = os.path.join(VIDEO_DIR, f'cars_result_{NAME}.mp4')
 SAVE_DIR = os.path.join(BASE, 'results', '현승', 'video_cars', NAME)
 
 TILE = 640             # 조각 크기 (번호판이 크게 보이게 확대해서 찾기)

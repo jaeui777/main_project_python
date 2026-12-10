@@ -1,7 +1,8 @@
 # OCR 결과를 영상에 보여주기: YOLO가 찾은 번호판 박스 + OCR이 읽은 번호 + 실시간 투표 결과
 # 먼저 detect_cars.py → read_car_plates.py 를 실행해야 함 (그 결과 CSV를 사용)
-# 실행: python 구현승/ocr_video.py
+# 실행: python 구현승/demo/ocr_video.py
 import os
+import sys
 import re
 import shutil
 from collections import Counter
@@ -11,15 +12,15 @@ import numpy as np
 import pandas as pd
 from PIL import Image, ImageDraw, ImageFont
 
-from demo_videos import NAME, VIDEO_IN, WORK_W
-from video_io import VideoOut, open_video
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
+from common.data_paths import BASE, VIDEO_DIR   # 데이터 폴더 위치는 common/data_paths.py 에서 관리
+from common.demo_videos import NAME, VIDEO_IN, WORK_W
+from common.video_io import VideoOut, open_video
 
-HERE = os.path.dirname(os.path.abspath(__file__))   # 이 파일이 있는 폴더 (구현승)
-BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
 RESULT = os.path.join(BASE, 'results', '현승', 'video_cars', NAME)
 BOXES = os.path.join(RESULT, 'cars_boxes.csv')
 VOTES = os.path.join(RESULT, 'ocr_votes.csv')
-VIDEO_OUT = os.path.join(HERE, 'video', f'cars_ocr_result_{NAME}.mp4')
+VIDEO_OUT = os.path.join(VIDEO_DIR, f'cars_ocr_result_{NAME}.mp4')
 FONT = r'C:\Windows\Fonts\malgunbd.ttf'      # 한글 글씨용 (맑은 고딕 굵게)
 if not os.path.exists(FONT):
     FONT = r'C:\Windows\Fonts\malgun.ttf'
