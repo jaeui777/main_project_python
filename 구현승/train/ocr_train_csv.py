@@ -1,12 +1,14 @@
 # OCR 전이학습 1단계: AI Hub Training 사진 + JSON 정답을 CSV 하나로 정리
-# 실행: python 구현승/ocr_train_csv.py
+# 실행: python 구현승/train/ocr_train_csv.py
 import json
 import os
+import sys
 import unicodedata
 
 import pandas as pd
 
-BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common 을 불러오기 위해)
+from common.data_paths import TRAIN_BASE as BASE   # 학습용 원본 데이터 (common/data_paths.py 에서 관리)
 ROOT = os.path.join(BASE, '01_ocr_plate_aihub', 'OCR불일치수정_261025')
 IMG_ROOT = os.path.join(ROOT, '01.데이터', '1.Training', '원천데이터')
 LBL_ROOT = os.path.join(ROOT, '추가_데이터_보완_건_211229(폴더구조수정)', '1.Training', '라벨링데이터')

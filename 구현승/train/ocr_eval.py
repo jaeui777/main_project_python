@@ -1,6 +1,7 @@
 # 3일차 1단계: EasyOCR 번호판 글자 인식 채점 (readtext + 허용 글자 제한)
-# 실행: python 구현승/ocr_eval.py
+# 실행: python 구현승/train/ocr_eval.py
 import os
+import sys
 import re
 import time
 
@@ -10,7 +11,8 @@ import numpy as np
 import pandas as pd
 import torch
 
-BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'   # 폴더 위치가 바뀌면 여기만 수정
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common 을 불러오기 위해)
+from common.data_paths import TRAIN_BASE as BASE   # 학습용 원본 데이터 (common/data_paths.py 에서 관리)
 # 압축을 직접 풀어 둔 폴더 (이미지 1만 장)
 OCR_DIR = os.path.join(BASE, '01_ocr_plate_aihub', 'OCR불일치수정_261025', '01.데이터', '2.Validation',
                        '원천데이터', '자동차번호판OCR데이터', '자동차번호판OCR데이터')

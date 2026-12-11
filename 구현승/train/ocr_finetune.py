@@ -1,7 +1,8 @@
 # OCR 전이학습 2단계: EasyOCR 한국어 인식 모델(korean_g2)을 번호판 사진으로 추가 학습
 # 먼저 ocr_train_csv.py를 실행해서 ocr_train_labels.csv를 만들어야 함
-# 실행: python 구현승/ocr_finetune.py
+# 실행: python 구현승/train/ocr_finetune.py
 import os
+import sys
 import time
 
 import cv2
@@ -9,9 +10,11 @@ import easyocr
 import numpy as np
 import pandas as pd
 import torch
+
 from torch.utils.data import DataLoader, Dataset
 
-BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common 을 불러오기 위해)
+from common.data_paths import TRAIN_BASE as BASE   # 학습용 원본 데이터 (common/data_paths.py 에서 관리)
 OCR_ROOT = os.path.join(BASE, '01_ocr_plate_aihub')
 VALID_DIR = os.path.join(OCR_ROOT, 'OCR불일치수정_261025', '01.데이터', '2.Validation',
                          '원천데이터', '자동차번호판OCR데이터', '자동차번호판OCR데이터')

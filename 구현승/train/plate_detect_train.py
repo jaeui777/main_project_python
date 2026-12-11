@@ -1,6 +1,6 @@
 # 번호판 탐지 데이터 합치기 -> YOLO26n(최신 YOLO) 전이학습 -> 장면 사진 40장 탐지+OCR 테스트
 # (예전 YOLOv8n 결과는 plate_baseline 폴더에 그대로 남아 있음)
-# 실행: python 구현승/plate_detect_train.py
+# 실행: python 구현승/train/plate_detect_train.py
 import os
 import re
 import subprocess
@@ -13,7 +13,8 @@ import pandas as pd
 import torch
 from ultralytics import YOLO
 
-BASE = r'C:\Users\HS-KOO\Desktop\차곡 데이터'
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common 을 불러오기 위해)
+from common.data_paths import TRAIN_BASE as BASE   # 학습용 원본 데이터 (common/data_paths.py 에서 관리)
 MERGED = os.path.join(BASE, '05_detect_plate_merged')
 SAVE_DIR = os.path.join(BASE, 'results', '현승')
 SCENE_DIR = os.path.join(BASE, '04_scene_test_front', 'selected_test_40')
