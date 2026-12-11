@@ -1,3 +1,8 @@
+"""Wook의 영상 분석 서비스.
+
+주차면 검출과 차량 추적으로 점유 및 주차 이력을 계산하고, 표시를 입힌 MP4를 저장한다.
+"""
+
 from collections import Counter
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -6,13 +11,11 @@ from pathlib import Path
 from shutil import copyfileobj
 from tempfile import TemporaryDirectory
 from threading import Lock
-from typing import Annotated
+from typing import BinaryIO
 from uuid import UUID, uuid4
 
 import cv2
 import numpy as np
-from fastapi import FastAPI, File, Request, UploadFile
-from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,7 +32,6 @@ COLOR_AVAIL, COLOR_OCC, COLOR_TRACK = (0, 200, 0), (0, 0, 255), (255, 190, 0)
 TRACKING_LOCK = Lock()
 
 Point = tuple[float, float]
-app = FastAPI(title="자동 주차면 인식 API", docs_url="/swagger")
 
 
 class ParkingEvent(BaseModel):
@@ -46,11 +48,6 @@ class ParkingReport(BaseModel):
     unavailable_space_ids: list[str]
     wrong_parking_count: int
     wrong_parking_message: str | None
-
-
-class ParkingResponse(ParkingReport):
-    video_id: UUID
-    video_url: str
 
 
 @dataclass
@@ -79,6 +76,7 @@ class VehicleState:
         self.last_sample = t
         if dist(point, self.anchor) >= MOVE_PX:
             self.anchor, self.still_since = point, t
+        # 같은 주차면에서 차량이 정해진 시간 동안 멈춰 있으면 점유를 확정한다.
         if t - self.still_since < PARKING_SEC - EPS:
             return False
         new_event = self.confirmed_spaces != spaces
@@ -114,6 +112,7 @@ def detect_parking_spaces(video_path: Path, model) -> dict[str, np.ndarray]:
     finally:
         cap.release()
 
+    # 샘플 프레임마다 다시 잡힌 주차면은 겹치는 면적을 기준으로 하나만 남긴다.
     unique: list[tuple[float, np.ndarray]] = []
     for _, area, poly in sorted(obs, key=lambda x: x[0], reverse=True):
         if not any(
@@ -128,6 +127,7 @@ def detect_parking_spaces(video_path: Path, model) -> dict[str, np.ndarray]:
 
 def occupied_candidates(box: tuple[float, float, float, float], spaces: dict[str, np.ndarray]) -> frozenset[str]:
     x1, y1, x2, y2 = box
+    # 차량 상부가 뒤쪽 칸을 가려도 차체 하단과 겹치는 면적만 계산한다.
     top = y2 - (y2 - y1) / 4
     fp = np.array([(x1, top), (x2, top), (x2, y2), (x1, y2)], dtype=np.float32)
     min_area = cv2.contourArea(fp) * MIN_OVERLAP
@@ -139,6 +139,7 @@ def occupied_candidates(box: tuple[float, float, float, float], spaces: dict[str
     ]
     occupied: list[str] = []
     for area, sid, clipped in sorted(overlaps, key=lambda x: x[0], reverse=True):
+        # 주차면끼리 겹치는 부분을 서로 다른 칸의 점유로 중복 계산하지 않는다.
         shared = max((cv2.intersectConvexConvex(clipped, spaces[o])[0] for o in occupied), default=0.0)
         if area - shared >= min_area:
             occupied.append(sid)
@@ -187,6 +188,7 @@ def analyze_parking(video_path: Path, output_path: Path) -> ParkingReport:
     wrong_vids: set[int] = set()
     unavailable: set[str] = set()
 
+    # ByteTrack의 전역 추적 ID가 다른 영상 분석 중 재설정되지 않도록 한다.
     with TRACKING_LOCK, ExitStack() as stack:
         spaces = detect_parking_spaces(video_path, YOLO(str(PARKING_MODEL), task="segment"))
         outlines = {sid: np.rint(p).astype(np.int32) for sid, p in spaces.items()}
@@ -216,6 +218,7 @@ def analyze_parking(video_path: Path, output_path: Path) -> ParkingReport:
                 for tid, box in zip(boxes.id.int().cpu().tolist(), boxes.xyxy.cpu().tolist()):
                     dets.append((tid, box, ((box[0] + box[2]) / 2, box[3]), occupied_candidates(box, spaces)))
 
+            # 짧게 사라진 뒤 같은 칸 근처에 다시 나타난 차량은 기존 ID로 연결한다.
             seen = {t2v[tid] for tid, *_ in dets if tid in t2v}
             lost = {vid: st for vid, st in states.items() if vid not in seen and t - st.last_seen <= LOST_GRACE + EPS}
             cands = {
@@ -284,41 +287,20 @@ def analyze_parking(video_path: Path, output_path: Path) -> ParkingReport:
     )
 
 
-@app.post("/check", summary="영상에서 주차 상태 확인")
-def check_parking(
-    request: Request,
-    video: Annotated[UploadFile, File(description="주차 상태를 확인할 영상", json_schema_extra={"format": "binary"})],
-) -> ParkingResponse:
+def result_video_path(video_id: UUID) -> Path:
+    return RESULT_DIR / f"{video_id}.mp4"
+
+
+def analyze_uploaded_video(source: BinaryIO) -> tuple[UUID, ParkingReport]:
+    """업로드를 임시 파일로 열고 분석이 끝난 영상만 다운로드 경로에 저장한다."""
     video_id = uuid4()
     RESULT_DIR.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=RESULT_DIR) as d:
-        inp, out = Path(d) / "input.mp4", Path(d) / "annotated.mp4"
-        with inp.open("wb") as f:
-            copyfileobj(video.file, f)
-        report = analyze_parking(inp, out)
-        out.replace(RESULT_DIR / f"{video_id}.mp4")
-    return ParkingResponse(
-        **report.model_dump(),
-        video_id=video_id,
-        video_url=str(request.url_for("download_video", video_id=video_id)),
-    )
-
-
-@app.get(
-    "/check/{video_id}/video",
-    summary="주차 상태 표시 영상 다운로드",
-    response_class=FileResponse,
-    responses={200: {"content": {"video/mp4": {"schema": {"type": "string", "format": "binary"}}}}},
-)
-def download_video(video_id: UUID) -> FileResponse:
-    return FileResponse(RESULT_DIR / f"{video_id}.mp4", media_type="video/mp4", filename=f"parking-{video_id}.mp4")
-
-
-def main() -> None:
-    import uvicorn
-
-    uvicorn.run(app, host="127.0.0.1", port=8000)
-
-
-if __name__ == "__main__":
-    main()
+    with TemporaryDirectory(dir=RESULT_DIR) as directory:
+        directory = Path(directory)
+        input_path = directory / "input.mp4"
+        output_path = directory / "annotated.mp4"
+        with input_path.open("wb") as stream:
+            copyfileobj(source, stream)
+        report = analyze_parking(input_path, output_path)
+        output_path.replace(result_video_path(video_id))
+    return video_id, report

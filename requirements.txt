@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+python-multipart
+pydantic>=2
+numpy
+opencv-python
+Pillow
+onnx
+onnxruntime
+ultralytics>=8.3.228
+lap>=0.5.12
+requests

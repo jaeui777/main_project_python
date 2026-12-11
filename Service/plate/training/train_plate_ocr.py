@@ -1,9 +1,10 @@
 # OCR 전이학습 2단계: EasyOCR 한국어 인식 모델(korean_g2)을 번호판 사진으로 추가 학습
-# 먼저 ocr_train_csv.py를 실행해서 ocr_train_labels.csv를 만들어야 함
-# 실행: python 구현승/train/ocr_finetune.py
+# 먼저 build_ocr_training_labels 모듈을 실행해서 ocr_train_labels.csv를 만들어야 함
+# 실행: python -m Service.plate.training.train_plate_ocr
 import os
 import sys
 import time
+from pathlib import Path, PureWindowsPath
 
 import cv2
 import easyocr
@@ -13,12 +14,17 @@ import torch
 
 from torch.utils.data import DataLoader, Dataset
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common 을 불러오기 위해)
-from common.data_paths import TRAIN_BASE as BASE   # 학습용 원본 데이터 (common/data_paths.py 에서 관리)
-OCR_ROOT = os.path.join(BASE, '01_ocr_plate_aihub')
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from Service.plate.plate_paths import TRAIN_BASE, require_dir, require_file  # noqa: E402
+
+OCR_ROOT = Path(TRAIN_BASE) / '01_ocr_plate_aihub'
 VALID_DIR = os.path.join(OCR_ROOT, 'OCR불일치수정_261025', '01.데이터', '2.Validation',
                          '원천데이터', '자동차번호판OCR데이터', '자동차번호판OCR데이터')
-SAVE_DIR = os.path.join(BASE, 'results', '현승', 'ocr_finetune')
+SAVE_DIR = os.path.join(TRAIN_BASE, 'results', '현승', 'ocr_finetune')
+TRAIN_LABELS = OCR_ROOT / 'ocr_train_labels.csv'
+VALID_LABELS = OCR_ROOT / 'ocr_valid_labels.csv'
 
 EPOCHS = 5
 BATCH = 64
@@ -43,6 +49,21 @@ def to_tensor(img):
     pad = np.repeat(img[:, -1:], IMG_W - img.shape[1], axis=1)   # 오른쪽은 마지막 열로 채우기
     img = np.hstack([img, pad]).astype(np.float32) / 255.0
     return torch.from_numpy((img - 0.5) / 0.5).unsqueeze(0)    # (1, 64, 512)
+
+
+def training_image_path(value):
+    """이전 절대 경로 라벨도 새 OCR 폴더에서 해당 사진을 찾는다."""
+    path = Path(value)
+    portable = PureWindowsPath(value)
+    for index, part in enumerate(portable.parts):
+        if part.casefold() == OCR_ROOT.name.casefold():
+            relocated = OCR_ROOT.joinpath(*portable.parts[index + 1:])
+            if relocated.is_file() or not path.is_file():
+                return str(relocated)
+            return str(path)
+    if path.is_absolute() or portable.is_absolute():
+        return str(path)
+    return str(OCR_ROOT.joinpath(*portable.parts))
 
 
 class PlateDataset(Dataset):
@@ -88,6 +109,9 @@ def score(df, preds, title):
 
 
 if __name__ == '__main__':
+    require_file(TRAIN_LABELS, 'OCR 학습 라벨 CSV')
+    require_file(VALID_LABELS, 'OCR 검증 라벨 CSV')
+    require_dir(VALID_DIR, 'OCR 검증 사진')
     os.makedirs(SAVE_DIR, exist_ok=True)
     print('GPU 사용 가능:', torch.cuda.is_available())
 
@@ -97,8 +121,9 @@ if __name__ == '__main__':
     chars = converter.character   # 0번은 blank
 
     # 2. 데이터 준비
-    train = pd.read_csv(os.path.join(OCR_ROOT, 'ocr_train_labels.csv'))
-    valid = pd.read_csv(os.path.join(OCR_ROOT, 'ocr_valid_labels.csv'))
+    train = pd.read_csv(TRAIN_LABELS)
+    valid = pd.read_csv(VALID_LABELS)
+    train['path'] = train['path'].map(training_image_path)
     valid['path'] = valid['image'].apply(lambda n: os.path.join(VALID_DIR, n))
 
     # 모델 글자 사전에 없는 글자가 들어간 정답은 제외
@@ -122,7 +147,7 @@ if __name__ == '__main__':
     # 4. 전이학습
     ctc = torch.nn.CTCLoss(blank=0, zero_infinity=True)
     optimizer = torch.optim.Adam(model.parameters(), lr=LR)
-    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5) 
+    scheduler = torch.optim.lr_scheduler.StepLR(optimizer, step_size=1, gamma=0.5)
     best_acc = -1
     model.train()
     for epoch in range(1, EPOCHS + 1):
@@ -130,9 +155,9 @@ if __name__ == '__main__':
         for step, (images, labels) in enumerate(train_loader, 1):
             images = images.to(device)
             dummy = torch.zeros(images.size(0), 1, dtype=torch.long, device=device)
-            preds = model(images, dummy).log_softmax(2)                 
+            preds = model(images, dummy).log_softmax(2)
             targets, target_len = converter.encode(list(labels))
-            targets, target_len = targets.long().to(device), target_len.long()   
+            targets, target_len = targets.long().to(device), target_len.long()
             input_len = torch.full((images.size(0),), preds.size(1), dtype=torch.long)
             loss = ctc(preds.permute(1, 0, 2), targets, input_len, target_len)
 

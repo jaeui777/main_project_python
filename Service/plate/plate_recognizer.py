@@ -1,24 +1,18 @@
 # 번호판 인식 - 배포용 경량 버전 (torch 없이 onnxruntime + opencv + numpy 만 사용)
 # 예전 torch 버전(plate_model.py, 12/10 삭제)과 기능·규칙이 같음: 사진 / 여러 장 / 영상 → 번호판
-# 모델 파일은 train/export_onnx.py 로 만든 C:\chagokdata\results\현승\onnx\ 의 3개
+# 배포용 파일 3개는 python -m Service.plate.plate_commands onnx 명령으로 만든다.
 import json
 import os
 import re
-import sys
 from collections import Counter
 
 import cv2
 import numpy as np
-import onnxruntime as ort
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더
-from common.data_paths import BASE  # noqa: E402
-from common.video_io import open_video  # noqa: E402
+from Service.plate.plate_paths import ONNX_DIR, ONNX_FILENAMES
+from Service.plate.plate_video_io import InvalidVideoError, open_video
 
-ONNX_DIR = os.path.join(BASE, 'results', '현승', 'onnx')
-YOLO_ONNX = os.path.join(ONNX_DIR, 'plate_yolo.onnx')
-OCR_ONNX = os.path.join(ONNX_DIR, 'plate_ocr.onnx')
-CHARS_JSON = os.path.join(ONNX_DIR, 'ocr_chars.json')
+YOLO_ONNX, OCR_ONNX, CHARS_JSON = (os.path.join(ONNX_DIR, name) for name in ONNX_FILENAMES)
 
 # 학습·시연 때와 같은 값
 TILE = 640              # 조각 크기
@@ -34,7 +28,7 @@ OLD = re.compile(r'^[가-힣]{2}\d{1,2}[가-힣]\d{4}$')
 
 
 def onnx_files_ready():
-    return all(os.path.exists(p) for p in (YOLO_ONNX, OCR_ONNX, CHARS_JSON))
+    return all(os.path.isfile(path) for path in (YOLO_ONNX, OCR_ONNX, CHARS_JSON))
 
 
 def is_plate_format(text):
@@ -83,7 +77,14 @@ class PlateRecognizerOnnx:
 
     def __init__(self):
         if not onnx_files_ready():
-            raise SystemExit(f'ONNX 파일이 없어요: {ONNX_DIR}\n현승에게 onnx 폴더를 받거나, 현승 PC에서 python 구현승/train/export_onnx.py 를 실행하세요.')
+            raise FileNotFoundError(
+                f'번호판 모델이 없어요: {ONNX_DIR}\n'
+                'plate_yolo.onnx, plate_ocr.onnx, ocr_chars.json 파일을 모두 넣어 주세요. '
+                '팀원에게 모델을 받거나 python -m Service.plate.plate_commands onnx 명령으로 변환할 수 있어요.'
+            )
+
+        import onnxruntime as ort
+
         wanted = ['CUDAExecutionProvider', 'CPUExecutionProvider']
         providers = [p for p in wanted if p in ort.get_available_providers()]
         self.yolo = ort.InferenceSession(YOLO_ONNX, providers=providers)
@@ -211,6 +212,12 @@ class PlateRecognizerOnnx:
 
     def recognize_video(self, path, step=1, max_cars=10):
         cap = open_video(path)
+        try:
+            return self._recognize_capture(cap, step, max_cars)
+        finally:
+            cap.release()
+
+    def _recognize_capture(self, cap, step, max_cars):
         fps = cap.get(cv2.CAP_PROP_FPS) or 25
         cars, reads = [], []
         target, streak, lost, state, last_box = None, 0, 0, '찾는 중', None
@@ -222,8 +229,13 @@ class PlateRecognizerOnnx:
                              '처음초': first_sec, '마지막초': round(last_seen / fps, 2)})
 
         while True:
-            ok, frame = cap.read()
-            if not ok:
+            try:
+                ok, frame = cap.read()
+            except cv2.error as error:
+                raise InvalidVideoError('영상 프레임을 읽을 수 없어요.') from error
+            if not ok or frame is None:
+                if idx == 0:
+                    raise InvalidVideoError('읽을 수 있는 영상 프레임이 없어요.')
                 break
             if idx % step:
                 idx += 1
@@ -257,5 +269,8 @@ class PlateRecognizerOnnx:
             idx += 1
         if state == '추적 중':
             close_car()
-        cap.release()
         return {'차량수': len(cars), '차량목록': cars, '전체프레임': idx}
+
+
+def create_model() -> PlateRecognizerOnnx:
+    return PlateRecognizerOnnx()

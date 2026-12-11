@@ -1,10 +1,11 @@
 # 번호판 탐지 데이터 합치기 -> YOLO26n(최신 YOLO) 전이학습 -> 장면 사진 40장 탐지+OCR 테스트
 # (예전 YOLOv8n 결과는 plate_baseline 폴더에 그대로 남아 있음)
-# 실행: python 구현승/train/plate_detect_train.py
+# 실행: python -m Service.plate.training.train_plate_detector
 import os
 import re
 import subprocess
 import sys
+from pathlib import Path
 
 import cv2
 import easyocr
@@ -13,12 +14,16 @@ import pandas as pd
 import torch
 from ultralytics import YOLO
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common 을 불러오기 위해)
-from common.data_paths import TRAIN_BASE as BASE   # 학습용 원본 데이터 (common/data_paths.py 에서 관리)
-MERGED = os.path.join(BASE, '05_detect_plate_merged')
-SAVE_DIR = os.path.join(BASE, 'results', '현승')
-SCENE_DIR = os.path.join(BASE, '04_scene_test_front', 'selected_test_40')
-MODEL = 'yolo26n.pt'      # 최신 Ultralytics YOLO (2026년 1월 공개), 처음 실행 때 자동 다운로드
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from Service.plate.plate_paths import REPO_ROOT, TRAIN_BASE, require_dir, require_file  # noqa: E402
+
+MERGED = os.path.join(TRAIN_BASE, '05_detect_plate_merged')
+DATA_YAML = os.path.join(MERGED, 'data.yaml')
+SAVE_DIR = os.path.join(TRAIN_BASE, 'results', '현승')
+SCENE_DIR = os.path.join(TRAIN_BASE, '04_scene_test_front', 'selected_test_40')
+MODEL = os.path.join(REPO_ROOT, 'yolo26n.pt')  # 사전학습 가중치는 항상 저장소 기준으로 찾는다.
 RUN_NAME = 'plate_yolo26'  # 결과 폴더 이름 (YOLOv8n은 plate_baseline)
 
 
@@ -27,19 +32,23 @@ def read_image(path):
     return cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR)
 
 
-if __name__ == '__main__':   # Windows에서 학습할 때 꼭 필요
+def main():
+    require_dir(TRAIN_BASE, '학습용 원본 데이터 (CHAGOK_TRAIN_DATA)')
     print('GPU 사용 가능:', torch.cuda.is_available())
 
     # 8. 탐지 데이터 합치기 (처음 한 번만)
-    if not os.path.exists(MERGED):
+    if not os.path.isdir(MERGED):
+        merge_script = os.path.join(TRAIN_BASE, 'scripts', 'merge_plate_datasets.py')
+        require_file(merge_script, '탐지 데이터 병합 스크립트')
         print('데이터 합치는 중...')
-        subprocess.run([sys.executable, os.path.join(BASE, 'scripts', 'merge_plate_datasets.py')])
+        subprocess.run([sys.executable, merge_script], cwd=TRAIN_BASE, check=True)
+    require_file(DATA_YAML, '번호판 탐지 학습 설정')
     print('합친 데이터:', os.listdir(MERGED))
 
     # 9. YOLO26n 학습 (COCO 사전학습 → 번호판 전이학습)
     model = YOLO(MODEL)
     model.train(
-        data=os.path.join(MERGED, 'data.yaml'),
+        data=DATA_YAML,
         epochs=30,
         imgsz=640,
         batch=16,
@@ -51,7 +60,12 @@ if __name__ == '__main__':   # Windows에서 학습할 때 꼭 필요
     )
 
     # 10. 장면 사진 40장: 탐지 -> 잘라서 OCR
-    det_model = YOLO(os.path.join(SAVE_DIR, RUN_NAME, 'weights', 'best.pt'))
+    trained_weights = os.path.join(SAVE_DIR, RUN_NAME, 'weights', 'best.pt')
+    require_file(trained_weights, '학습된 번호판 가중치')
+    if not os.path.isdir(SCENE_DIR):
+        print(f'장면 평가 사진 폴더가 없어 추가 평가를 건너뜁니다: {SCENE_DIR}')
+        return
+    det_model = YOLO(trained_weights)
     reader = easyocr.Reader(['ko', 'en'], gpu=torch.cuda.is_available())
 
     rows = []
@@ -72,3 +86,7 @@ if __name__ == '__main__':   # Windows에서 학습할 때 꼭 필요
     scene_result.to_csv(os.path.join(SAVE_DIR, f'scene_pipeline_result_{RUN_NAME}.csv'), index=False, encoding='utf-8-sig')
     print(scene_result.to_string())
     print('탐지 실패:', (scene_result['det_conf'] == '탐지 실패').sum(), '/', len(scene_result))
+
+
+if __name__ == '__main__':   # Windows에서 학습할 때 꼭 필요
+    main()

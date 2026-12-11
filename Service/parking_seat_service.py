@@ -1,13 +1,16 @@
-"""Number parking bays in a centered, two-row camera view."""
+"""Wook의 사진 주차면 검출 서비스.
+
+중앙 통로 양쪽에서 주차면 다각형을 찾고 좌우 주차면에 번호를 부여한다.
+"""
 
 import argparse
 from contextlib import redirect_stdout
 import json
 from pathlib import Path
 import sys
+from threading import Lock
 
 import cv2
-from fastapi import File, Form, HTTPException, UploadFile
 import numpy as np
 
 
@@ -19,6 +22,7 @@ BOTTOM_MARGIN_FRACTION = 0.01
 DUPLICATE_OVERLAP = 0.65
 
 _MODEL_CACHE = {}
+_MODEL_LOCK = Lock()
 
 
 def get_model(model_path: Path = DEFAULT_MODEL):
@@ -50,6 +54,7 @@ def detect_row(model, image: np.ndarray, start_x: int, stop_x: int) -> list[np.n
     bottom_limit = height * (1 - BOTTOM_MARGIN_FRACTION)
     scored = zip(result.boxes.conf.cpu().tolist(), result.masks.xy)
     selected = []
+    # 반쪽 화면 좌표를 원본에 맞춘 뒤 중앙 통로, 하단 및 중복 검출을 거른다.
 
     for _, contour in sorted(scored, key=lambda item: item[0], reverse=True):
         if len(contour) < 3:
@@ -76,6 +81,7 @@ def detect_row(model, image: np.ndarray, start_x: int, stop_x: int) -> list[np.n
         if not duplicate:
             selected.append((y, area, polygon))
 
+    # 신뢰도 상위 주차면에 대해 영상 아래쪽부터 순서대로 번호를 부여한다.
     selected = selected[:MAX_BAYS_PER_SIDE]
     return [polygon for _, _, polygon in sorted(selected, key=lambda bay: bay[0], reverse=True)]
 
@@ -91,11 +97,13 @@ def detect_parking_spaces_bytes(image_bytes: bytes, model_path: Path = DEFAULT_M
 
     height, width = image.shape[:2]
     midpoint = width // 2
-    model = get_model(model_path)
-    rows = {
-        "left": detect_row(model, image, 0, midpoint),
-        "right": detect_row(model, image, midpoint, width),
-    }
+    # 요청들이 같은 YOLO 예측기를 동시에 사용하지 않도록 모델 로드와 추론을 묶는다.
+    with _MODEL_LOCK:
+        model = get_model(model_path)
+        rows = {
+            "left": detect_row(model, image, 0, midpoint),
+            "right": detect_row(model, image, midpoint, width),
+        }
 
     total_bays = len(rows["left"]) + len(rows["right"])
     result = {
@@ -113,19 +121,6 @@ def detect_parking_spaces_bytes(image_bytes: bytes, model_path: Path = DEFAULT_M
             for bay_id, polygon in enumerate(rows[side], start=first_id)
         ]
     return result
-
-
-async def parkseat(
-    file: UploadFile = File(...),
-    zone: str = Form(...),
-) -> dict:
-    """Receive image and zone from Spring Boot and return detected bay polygons."""
-    image_bytes = await file.read()
-    try:
-        detected = detect_parking_spaces_bytes(image_bytes)
-        return {"zone": zone, **detected}
-    except (FileNotFoundError, ValueError) as error:
-        raise HTTPException(status_code=400, detail=str(error))
 
 
 def main() -> None:
