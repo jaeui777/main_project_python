@@ -1,31 +1,39 @@
 """
+차곡 - 훈석 AI : 사진 1장 → 주차면 + 차량 + 위반 판정
 
-
-
-- 혼자 실행:   python hoonseok/hoonseok.py   →  http://127.0.0.1:8001/docs
+- 혼자 실행:   python hoonseok/hoonseok.py   →  http://127.0.0.1:8002/docs
 - 팀 앱에 붙이기:  from hoonseok.hoonseok import router  →  app.include_router(router)
+- 사진을 올릴 때 촬영 각도(oblique 비스듬히 / vertical 위에서 수직)를 고르면
+  각도에 맞는 '차 바닥 영역 비율(foot)'로 판정함
 """
 import io  # 업로드된 바이트를 파일처럼 다루기
 import os  # 파일 경로 다루기
 import threading  # 모델을 한 번만 불러오도록 잠금
 import time  # 처리 시간 재기
+from enum import Enum  # 정해진 선택지(드롭다운) 만들기
+from typing import Annotated  # 입력값에 '추가 규칙'을 붙일 때 사용
 
 import cv2  # 그림 처리 / 다각형 계산
 import numpy as np  # 숫자 배열 계산
 import onnxruntime as ort  # ONNX 모델 실행 (torch 없이)
-from fastapi import APIRouter, FastAPI, File, HTTPException, UploadFile  # API 만들기
+from fastapi import APIRouter, FastAPI, File, Form, HTTPException, UploadFile  # API 만들기 (Form = 사진과 같이 보내는 선택값)
 from fastapi.middleware.cors import CORSMiddleware  # React 에서 호출 허용
 from fastapi.responses import Response  # jpg 그림 응답
 from PIL import Image, ImageOps  # 사진 열기 + 휴대폰 회전 정보 반영
+from pydantic import BeforeValidator, Field  # 입력값을 먼저 손보는 도구 + 숫자 범위 검사
 
 
 # =====================================================================
 # 설정 상수 (숫자는 전부 여기서 조절)
 # =====================================================================
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))  # 이 파일이 있는 폴더 (실행 위치와 상관없음)
-SPACE_MODEL_FILES = ["best.onnx", "best (3).onnx"]  # 주차면 모델 후보 이름 (앞에서부터 찾음)
+MODEL_DIRS = [  # 모델 파일을 찾을 폴더 (앞에서부터 찾음)
+    BASE_DIR,  # 1순위: hoonseok/ 폴더
+    os.path.join(os.path.dirname(BASE_DIR), "model"),  # 2순위: 상위의 model/ 폴더
+]
+SPACE_MODEL_FILES = ["best (4).onnx", "best.onnx"]  # 주차면 모델 후보 이름 (앞에서부터 찾음)
 CAR_MODEL_FILES = ["car.onnx"]  # 차량 모델 후보 이름
-PORT = 8001  # 혼자 실행할 때 포트 (팀 앱 wook.py 가 8000 사용 중이라 피함)
+PORT = 8002  # 혼자 실행할 때 포트 (팀 앱 8000, 현승 번호판 서버 8001 과 겹치지 않게)
 
 SPACE_IMGSZ = 640  # 주차면 모델 입력 크기 (모델에서 못 읽을 때만 사용)
 SPACE_CONF = 0.25  # 주차면 확신도 기준 (이보다 낮으면 버림)
@@ -34,31 +42,45 @@ MASK_THRESHOLD = 0.5  # 마스크 확률이 이보다 크면 주차면 픽셀로
 SPACE_DUPLICATE_OVERLAP = 0.5  # 두 주차면이 (작은 칸 기준) 이 비율 이상 겹치면 같은 칸으로 보고 하나만 남김
 SPACE_STATE_NAMES = {0: "빈자리", 1: "주차됨"}  # 클래스 번호 → 상태 이름
 
-CAR_IMGSZ = 1280  # 차량 모델 입력 크기 (모델에서 못 읽을 때만 사용)
+CAR_IMGSZ = 640  # 차량 모델 입력 크기 (모델에서 못 읽을 때만 사용, car.onnx 는 640 으로 내보냄)
 CAR_CONF = 0.3  # 차량 확신도 기준
 CAR_IOU = 0.7  # 차량 NMS 겹침 기준 (클래스 상관없이)
 CAR_CLASSES = (2, 5, 7)  # COCO 번호: 2 승용차, 5 버스, 7 트럭
 
 MAX_DET = 300  # 모델별 최대 결과 개수
 
-FOOTPRINT_RATIO = 0.25  # 차 박스 아래쪽 몇 %를 '바닥 영역'으로 볼지 (0.25 = 아래 1/4)
+class ShootAngle(str, Enum):  # 촬영 각도 선택지 (/docs 화면에서 드롭다운으로 보임)
+    oblique = "oblique"  # 비스듬히 찍은 사진
+    vertical = "vertical"  # 위에서 수직으로 찍은 사진
+
+
+FOOT_BY_ANGLE = {  # 촬영 각도별 '차 바닥 영역 비율(foot)' = 차 박스 아래쪽 몇 %를 바닥으로 볼지
+    ShootAngle.oblique: 0.4,  # 비스듬한 사진: 차 높이 때문에 지붕이 뒤쪽 칸 위로 밀려 보임 → 아래 40%만 바닥으로 봄
+    ShootAngle.vertical: 1.0,  # 수직 사진: 차 윤곽이 곧 바닥 자리 → 박스 전체를 바닥으로 봄
+}
+DEFAULT_ANGLE = ShootAngle.oblique  # 아무것도 안 고르면 쓰는 각도 (학습 사진이 비스듬한 사진이라서)
+
 MIN_OVERLAP = 0.10  # 이 비율 미만으로 겹친 칸은 '안 겹친 것'으로 무시
 TWO_SLOT_OVERLAP = 0.25  # 두 칸 이상과 각각 이 비율 이상 겹치면 '두 칸 걸침'
 OCCUPIED_FIX_OVERLAP = 0.30  # 차 바닥이 이 비율 이상 겹친 칸은 '주차됨'으로 바로잡음
+OVERLINE_RATIO = 0.30  # ★ 내가 조정할 값: 차 바닥 중 배정 칸 밖으로 나간 비율이 이 이상이면 '선 침범'
+#                        (/docs 에서 overline_ratio 칸에 숫자를 넣으면 코드 수정 없이 바꿔서 시험 가능)
 
 CODE_TEXT = {  # 판정 코드 → 한국어
     "NORMAL": "정상",
     "2SLOT": "두 칸 걸침",
     "NOPARK": "구역 외 주차",
+    "OVERLINE": "선 침범",
     "UNKNOWN": "판정 불가",
 }
-VIOLATION_CODES = ("2SLOT", "NOPARK")  # 위반으로 치는 코드
+VIOLATION_CODES = ("2SLOT", "NOPARK", "OVERLINE")  # 위반으로 치는 코드
 
 COLOR_EMPTY = (0, 200, 0)  # 빈자리 = 초록 (BGR 순서)
 COLOR_OCCUPIED = (0, 0, 255)  # 주차됨 = 빨강
 COLOR_CAR_OK = (0, 200, 0)  # 정상 차 = 초록 박스
 COLOR_CAR_BAD = (0, 0, 255)  # 위반 차 = 빨강 박스
 COLOR_CAR_UNKNOWN = (0, 200, 255)  # 판정 불가 차 = 노랑 박스
+COLOR_FOOTPRINT = (255, 0, 160)  # 차 바닥 영역 = 보라 테두리 (BGR 순서)
 FILL_ALPHA = 0.35  # 주차면 반투명 정도 (0 투명 ~ 1 불투명)
 
 
@@ -70,13 +92,15 @@ _load_lock = threading.Lock()  # 동시에 두 번 불러오지 않게 잠금
 
 
 def find_model(file_names, label):
-    """후보 이름들 중 실제로 있는 파일 경로를 돌려줌"""
-    for name in file_names:  # 후보를 차례로 확인
-        path = os.path.join(BASE_DIR, name)  # 이 파일 옆 경로
-        if os.path.exists(path):  # 파일이 있으면
-            return path  # 그 경로 사용
+    """후보 폴더 x 후보 이름 중 실제로 있는 파일 경로를 돌려줌 (hoonseok/ 먼저, 다음 model/)"""
+    for folder in MODEL_DIRS:  # 폴더를 차례로 확인
+        for name in file_names:  # 그 폴더 안에서 후보 이름을 차례로 확인
+            path = os.path.join(folder, name)  # 확인할 경로
+            if os.path.exists(path):  # 파일이 있으면
+                return path  # 그 경로 사용
+    folders = " 또는 ".join(MODEL_DIRS)  # 안내용 폴더 목록
     raise FileNotFoundError(  # 하나도 없으면 알기 쉬운 오류
-        f"{label} 모델 파일이 없습니다. {BASE_DIR} 폴더에 {file_names[0]} 을 넣어 주세요."
+        f"{label} 모델 파일이 없습니다. {folders} 폴더에 '{file_names[0]}' 이름으로 넣어 주세요."
     )
 
 
@@ -243,7 +267,7 @@ def remove_duplicate_spaces(spaces):
 def detect_cars(img, sess):
     """사진 → ([[x1, y1, x2, y2], ...] 원본좌표, [확신도, ...])"""
     H, W = img.shape[:2]  # 원본 크기
-    size = input_size(sess, CAR_IMGSZ)  # 모델 입력 크기 (1280)
+    size = input_size(sess, CAR_IMGSZ)  # 모델 입력 크기 (car.onnx 는 640)
     padded, r, left, top, _, _ = letterbox(img, size)  # 정사각형으로 맞추기
     out = np.asarray(sess.run(None, {sess.get_inputs()[0].name: to_input(padded)})[0], dtype=np.float32)[0]  # 실행
     if out.shape[-1] == 6:  # (300, 6) = 이미 정리된 형식
@@ -266,10 +290,10 @@ def detect_cars(img, sess):
 # =====================================================================
 # ③ 판정 (모델 없이도 시험 가능한 순수 계산 부분)
 # =====================================================================
-def footprint_of(box):
-    """차 박스 → 바닥 영역(아래쪽 FOOTPRINT_RATIO 만큼) 네 꼭짓점"""
+def footprint_of(box, foot):
+    """차 박스 → 바닥 영역(아래쪽 foot 비율만큼) 네 꼭짓점. foot=1.0 이면 박스 전체"""
     x1, y1, x2, y2 = box  # 박스 좌표
-    base_top = y2 - (y2 - y1) * FOOTPRINT_RATIO  # 바닥 영역 윗변 높이
+    base_top = y2 - (y2 - y1) * foot  # 바닥 영역 윗변 높이 (foot 은 요청마다 인자로 받음)
     return np.array([[x1, base_top], [x2, base_top], [x2, y2], [x1, y2]], np.float32)  # 사각형
 
 
@@ -282,38 +306,47 @@ def overlap_ratio(footprint, polygon):
     return float(min(max(inter, 0.0) / area, 1.0))  # 0~1 사이로
 
 
-def judge(car_boxes, spaces):
+def judge(car_boxes, spaces, foot, overline_ratio):
     """
-    차 박스들과 주차면들을 비교해서 판정.
-    car_boxes: [[x1, y1, x2, y2], ...]
-    spaces:    [{'polygon': (N,2), 'cls': 0 또는 1}, ...]
+    차 박스들과 주차면들을 비교해서 판정. 순서: 2SLOT → NOPARK → OVERLINE → NORMAL
+    car_boxes:      [[x1, y1, x2, y2], ...]
+    spaces:         [{'polygon': (N,2), 'cls': 0 또는 1}, ...]
+    foot:           차 박스 아래쪽 몇 %를 바닥으로 볼지 (촬영 각도에 따라 0.4 또는 1.0)
+    overline_ratio: 칸밖비율이 이 값 이상이면 '선 침범' (요청마다 인자로 받음)
     돌려줌: (차별 결과 목록, 바로잡은 주차면 상태 목록)
     """
     states = [int(s["cls"]) for s in spaces]  # 모델이 본 빈자리/주차됨 (기본값)
     results = []  # 차별 결과
     for box in car_boxes:  # 차마다
         if not spaces:  # 사진에 주차면이 하나도 없으면
-            results.append({"code": "UNKNOWN", "spaces": [], "ratios": []})  # 판정 불가
+            results.append({"code": "UNKNOWN", "spaces": [], "ratios": [],  # 판정 불가
+                            "assigned": None, "outside": None})  # 배정 칸도 칸밖비율도 없음
             continue  # 다음 차
-        fp = footprint_of(box)  # 바닥 영역
-        ratios = [overlap_ratio(fp, s["polygon"]) for s in spaces]  # 칸마다 겹침 비율
+        fp = footprint_of(box, foot)  # 바닥 영역 (각도별 foot 적용)
+        ratios = [overlap_ratio(fp, s["polygon"]) for s in spaces]  # 칸마다 겹침 비율 (겹친 넓이 ÷ 바닥 넓이)
         touched = [i for i, v in enumerate(ratios) if v >= MIN_OVERLAP]  # 의미 있게 겹친 칸
         strong = [i for i, v in enumerate(ratios) if v >= TWO_SLOT_OVERLAP]  # 많이 겹친 칸
-        if len(strong) >= 2:  # 두 칸 이상과 많이 겹침
+        best = int(np.argmax(ratios))  # 배정 칸 = 바닥 영역과 가장 많이 겹친 주차면
+        assigned = best if ratios[best] > 0 else None  # 하나도 안 겹치면 배정 칸 없음
+        outside = 1.0 - ratios[best]  # 칸밖비율 = 1 - (배정 칸과 겹친 넓이 ÷ 바닥 넓이)
+        if len(strong) >= 2:  # ① 두 칸 이상과 많이 겹침
             code = "2SLOT"  # 두 칸 걸침
-        elif not touched:  # 어떤 칸과도 의미 있게 안 겹침
+        elif not touched:  # ② 어떤 칸과도 의미 있게 안 겹침
             code = "NOPARK"  # 구역 외 주차
-        else:  # 그 밖에는 (애매하면 후하게)
+        elif outside >= overline_ratio:  # ③ 배정 칸 밖으로 많이 삐져나옴
+            code = "OVERLINE"  # 선 침범
+        else:  # ④ 그 밖에는
             code = "NORMAL"  # 정상
         for i, v in enumerate(ratios):  # 칸마다
             if v >= OCCUPIED_FIX_OVERLAP:  # 차 바닥이 많이 올라가 있으면
                 states[i] = 1  # '주차됨' 으로 바로잡기
-        results.append({"code": code, "spaces": touched, "ratios": ratios})  # 결과 추가
+        results.append({"code": code, "spaces": touched, "ratios": ratios,  # 결과 추가
+                        "assigned": assigned, "outside": outside})  # 배정 칸 + 칸밖비율
     return results, states  # 차 결과 + 주차면 상태
 
 
-def build_response(W, H, spaces, states, car_boxes, car_scores, results, elapsed_ms):
-    """계산 결과 → React 에서 쓸 JSON 모양"""
+def build_response(W, H, spaces, states, car_boxes, car_scores, results, elapsed_ms, angle, foot, overline_ratio):
+    """계산 결과 → React 에서 쓸 JSON 모양 (angle, foot, overline_ratio = 어떤 기준으로 판정했는지)"""
     space_list = [  # 주차면 목록
         {
             "번호": i,  # 주차면 번호
@@ -332,11 +365,16 @@ def build_response(W, H, spaces, states, car_boxes, car_scores, results, elapsed
             "코드": res["code"],  # 영문 코드
             "위반": res["code"] in VIOLATION_CODES,  # 위반 여부
             "겹친주차면": res["spaces"],  # 의미 있게 겹친 주차면 번호들
+            "배정칸": res["assigned"],  # 가장 많이 겹친 주차면 번호 (없으면 null)
+            "칸밖비율": None if res["outside"] is None else round(res["outside"], 2),  # 바닥 중 배정 칸 밖 비율
         }
         for i, (box, score, res) in enumerate(zip(car_boxes, car_scores, results))
     ]
     return {
         "사진크기": [int(W), int(H)],  # [너비, 높이]
+        "촬영각도": angle.value,  # 사용자가 고른 각도 (oblique / vertical)
+        "foot": foot,  # 판정에 쓴 차 바닥 영역 비율 (0.4 / 1.0)
+        "overline_ratio": overline_ratio,  # 판정에 쓴 선 침범 기준
         "요약": {
             "전체주차면": len(space_list),  # 주차면 수
             "빈자리": sum(1 for s in space_list if s["상태"] == "빈자리"),  # 빈자리 수
@@ -350,9 +388,13 @@ def build_response(W, H, spaces, states, car_boxes, car_scores, results, elapsed
     }
 
 
-def analyze_image(img):
-    """BGR 사진 한 장 → 응답 JSON (①②③④ 전체)"""
+def analyze_image(img, angle=DEFAULT_ANGLE, overline_ratio=None):
+    """BGR 사진 한 장 + 촬영 각도 + 선 침범 기준(없으면 상수) → 응답 JSON (①②③④ 전체)"""
     start = time.perf_counter()  # 시간 재기 시작
+    angle = ShootAngle(angle)  # 글자("vertical")로 와도 선택지 값으로 맞춤 (없는 값이면 오류)
+    foot = FOOT_BY_ANGLE[angle]  # 이 요청에서만 쓸 foot (전역 값을 바꾸지 않아서 요청끼리 안 섞임)
+    if overline_ratio is None:  # 사용자가 비워 두었으면
+        overline_ratio = OVERLINE_RATIO  # 설정 상수 사용 (전역 값은 그대로 둠)
     space_sess, car_sess = get_models()  # 모델 가져오기
     H, W = img.shape[:2]  # 사진 크기
     spaces = detect_spaces(img, space_sess)  # ① 주차면
@@ -360,9 +402,10 @@ def analyze_image(img):
         car_boxes, car_scores = detect_cars(img, car_sess)
     else:  # 차량 모델이 없으면 차 없음으로 처리
         car_boxes, car_scores = [], []
-    results, states = judge(car_boxes, spaces)  # ③ 판정
+    results, states = judge(car_boxes, spaces, foot, overline_ratio)  # ③ 판정 (foot, 선 침범 기준을 인자로 넘김)
     elapsed = (time.perf_counter() - start) * 1000  # 걸린 시간(ms)
-    return build_response(W, H, spaces, states, car_boxes, car_scores, results, elapsed)  # ④ JSON
+    return build_response(W, H, spaces, states, car_boxes, car_scores, results, elapsed,  # ④ JSON
+                          angle, foot, overline_ratio)  # 판정 기준도 같이 넣음
 
 
 # =====================================================================
@@ -400,7 +443,10 @@ def draw_result(img, result):
         else:  # 정상/위반
             color = COLOR_CAR_BAD if c["위반"] else COLOR_CAR_OK  # 빨강/초록
         cv2.rectangle(canvas, (x1, y1), (x2, y2), color, thick)  # 박스
-        draw_label(canvas, f"#{c['번호']} {c['코드']}", x1, y1 - 2, color, scale, max(1, thick // 2))  # 글자
+        fp = footprint_of(c["좌표"], result["foot"]).round().astype(np.int32)  # 판정에 쓴 바닥 영역 (응답의 foot 그대로)
+        cv2.polylines(canvas, [fp], True, COLOR_FOOTPRINT, max(1, thick // 2))  # 바닥 영역 = 보라 테두리
+        out_text = "" if c["칸밖비율"] is None else f" {round(c['칸밖비율'] * 100)}%"  # 칸밖비율(%) 글자
+        draw_label(canvas, f"#{c['번호']} {c['코드']}{out_text}", x1, y1 - 2, color, scale, max(1, thick // 2))  # 라벨
     return canvas  # 완성된 그림
 
 
@@ -421,18 +467,41 @@ def read_upload(file: UploadFile):
     return cv2.cvtColor(np.asarray(pil), cv2.COLOR_RGB2BGR)  # OpenCV 형식(BGR)으로
 
 
-def run_analysis(img):
+def run_analysis(img, angle, overline_ratio):
     """분석 실행 + 모델 파일 없을 때 알기 쉬운 오류"""
     try:
-        return analyze_image(img)  # 분석
+        return analyze_image(img, angle, overline_ratio)  # 분석 (촬영 각도, 선 침범 기준 같이 전달)
     except FileNotFoundError as e:  # 모델 파일이 없으면
         raise HTTPException(status_code=500, detail=str(e))  # 500 + 안내 문구
 
 
+ANGLE_FORM_HELP = "촬영 각도: oblique = 비스듬한 사진 (foot 0.4) / vertical = 위에서 수직 사진 (foot 1.0)"  # /docs 안내 문구
+OVERLINE_FORM_HELP = f"선 침범 기준 0~1 (비워 두면 {OVERLINE_RATIO}). 칸밖비율이 이 값 이상이면 OVERLINE"  # /docs 안내 문구
+
+
+def blank_to_none(value):
+    """빈 칸("" 또는 공백)으로 온 값은 '입력 안 함(None)'으로 바꿈 → 상수 OVERLINE_RATIO 사용"""
+    if isinstance(value, str) and value.strip() == "":  # 글자가 비어 있으면
+        return None  # 입력 안 한 것으로 봄
+    return value  # 나머지는 그대로 (숫자 검사는 FastAPI 가 함)
+
+
+Ratio01 = Annotated[float, Field(ge=0, le=1)]  # 0~1 사이 숫자만 허용
+OverlineInput = Annotated[  # 선 침범 기준 입력 형식
+    Ratio01 | None,  # 0~1 숫자 또는 '입력 안 함'
+    BeforeValidator(blank_to_none),  # 빈 칸은 먼저 '입력 안 함'으로 바꿈
+    Form(description=OVERLINE_FORM_HELP),  # 사진과 같이 보내는 폼 칸 (/docs 에 안내 문구 표시)
+]
+
+
 @router.post("/analyze", summary="사진 → 주차면 + 차량 판정 JSON")
-def analyze(file: UploadFile = File(..., description="주차장 사진 (jpg/png)")):
+def analyze(
+    file: UploadFile = File(..., description="주차장 사진 (jpg/png)"),  # 사진 선택 칸
+    angle: ShootAngle = Form(DEFAULT_ANGLE, description=ANGLE_FORM_HELP),  # 사진 칸 아래 드롭다운
+    overline_ratio: OverlineInput = None,  # 선택 입력 (비우면 상수, 0~1만 허용)
+):
     img = read_upload(file)  # 사진 읽기
-    return run_analysis(img)  # JSON 응답
+    return run_analysis(img, angle, overline_ratio)  # JSON 응답
 
 
 @router.post(
@@ -441,9 +510,13 @@ def analyze(file: UploadFile = File(..., description="주차장 사진 (jpg/png)
     response_class=Response,
     responses={200: {"content": {"image/jpeg": {}}}},
 )
-def analyze_as_image(file: UploadFile = File(..., description="주차장 사진 (jpg/png)")):
+def analyze_as_image(
+    file: UploadFile = File(..., description="주차장 사진 (jpg/png)"),  # 사진 선택 칸
+    angle: ShootAngle = Form(DEFAULT_ANGLE, description=ANGLE_FORM_HELP),  # 사진 칸 아래 드롭다운
+    overline_ratio: OverlineInput = None,  # 선택 입력 (비우면 상수, 0~1만 허용)
+):
     img = read_upload(file)  # 사진 읽기
-    result = run_analysis(img)  # 판정
+    result = run_analysis(img, angle, overline_ratio)  # 판정 (촬영 각도, 선 침범 기준 같이 전달)
     canvas = draw_result(img, result)  # 그림 그리기
     ok, buf = cv2.imencode(".jpg", canvas, [cv2.IMWRITE_JPEG_QUALITY, 90])  # jpg 로 압축
     return Response(content=buf.tobytes(), media_type="image/jpeg")  # 그림 응답
