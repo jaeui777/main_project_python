@@ -1,44 +1,63 @@
-from wook.check import check as generate_number
-from wook.park import parkseat
-from wook.wook_v2 import app, main
+"""Wook·훈석·번호판 라우터를 구성하는 공용 FastAPI 진입점.
 
-app.add_api_route("/check", generate_number, methods=["GET"])
-app.add_api_route("/parkseat", parkseat, methods=["POST"])
+`python AppStart.py`로 모든 라우터를 공용 포트에 등록한다. Swagger 경로는 `/swagger`다.
+"""
+
+import argparse
+
+import uvicorn
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import RedirectResponse
+
+from Controller.hoonseok_controller import router as hoonseok_router
+from Controller.parking_controller import router as parking_router
+from Controller.plate_controller import router as plate_router
+from Service.server_config import TEAM_HOST, TEAM_PORT
+
+
+def create_app(*, hoonseok_only: bool = False) -> FastAPI:
+    """기본 모드에서 세 기능을 한 앱에 등록하고 기존 훈석 단독 실행도 지원한다."""
+    app = FastAPI(
+        title="차곡 - 훈석 주차 분석 API" if hoonseok_only else "차곡 - 주차 분석 API",
+        docs_url="/docs" if hoonseok_only else "/swagger",
+    )
+    # 훈석 API는 브라우저에서 직접 호출할 수 있도록 기존 CORS 설정을 유지한다.
+    app.add_middleware(
+        CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+    )
+    if not hoonseok_only:
+        # Spring이 호출하는 Wook 경로 /check와 /parkseat를 공용 앱에 등록한다.
+        app.include_router(parking_router)
+        # 번호판 요청은 /plate 아래에서 처리하고 ONNX 모델은 요청이 들어올 때 불러온다.
+        app.include_router(plate_router)
+        app.add_api_route("/docs", legacy_docs, methods=["GET"], include_in_schema=False)
+    # 훈석 라우터는 /hoonseok 접두사를 사용해 사진 판정 경로를 구분한다.
+    app.include_router(hoonseok_router)
+    return app
+
+
+def legacy_docs() -> RedirectResponse:
+    """기존 번호판 문서 주소를 통합 Swagger로 연결한다."""
+    return RedirectResponse("swagger")
+
+
+app = create_app()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=f"Wook·훈석·번호판 API를 {TEAM_PORT}번 포트에서 함께 실행합니다.")
+    parser.add_argument(
+        "mode", nargs="?", choices=["hoonseok"],
+        help="hoonseok을 지정하면 훈석 API만 8002번 포트에서 실행합니다.",
+    )
+    args = parser.parse_args()
+    # 기본 실행과 기존 번호판 실행 명령은 모두 Spring이 사용하는 같은 팀 서버를 시작한다.
+    if args.mode == "hoonseok":
+        uvicorn.run(create_app(hoonseok_only=True), host=TEAM_HOST, port=8002)
+    else:
+        uvicorn.run(app, host=TEAM_HOST, port=TEAM_PORT)
 
 
 if __name__ == "__main__":
     main()
-
-
-#     """Detect parking bays with best.onnx and check occupancy in a video."""
-
-# # VEHICLE_MODEL_PATH = PROJECT_ROOT / "model" / "yolo11n.pt"
-# # COCO car, motorcycle, bus, truck
-# # best.onnx: ParkingSpace
-# # ByteTrack은 초기화할 때 프로세스 전역 ID 카운터를 재설정한다.
-
-# """Update occupancy and return whether a new parking event was confirmed."""
-# """Find parking bays in sampled frames and assign IDs for this video."""
-
-# # 차량 상부가 뒤쪽 주차면을 가리는 영향을 줄이기 위해 하단 1/4을 사용한다.
-# # 자동 검출된 주차면끼리 겹치는 부분을 두 번째 면의 점유로 중복 계산하지 않는다.
-
-# """Read the end-to-end flag used by newer ONNX exports."""
-# """Detect parking bays, track vehicles, and write the annotated MP4."""
-
-# # 새 추적 ID는 주차면 구성이 같고 위치가 가까운 차량과 비교한다.
-# # 관측이 끊긴 시간만큼 정지 시간 계산을 늦춘다.
-# # 짧게 가려진 차량은 마지막 점유를 유지한다.
-
-# # 주차 시간은 영상 시간 3초를 기준으로 했다. 카메라와 주차장에 맞춰 조정할지 결정해야 한다.
-# # 한 차가 주차면을 벗어났다가 다시 주차하면 이력에 한 건 더 쌓인다. 출차 시각도 남길지 결정해야 한다.
-# # 결과의 차량 ID는 영상 한 편에서만 유효하다. 0.3초를 넘겨 사라지거나 연결 후보가 여러 대면 새 ID로 집계될 수 있다.
-# # 차량 추적이 끊기면 마지막 점유를 0.3초까지 유지한다. 이 구간에 영상이 끝나면 마지막 점유가 결과에 남는다.
-# # 종료 직전에 멈춰 3초를 채우지 못한 차량은 점유 이력에 포함되지 않는다. 이런 주차면을 예약 또는 점유 중으로 볼지 정해야 한다.
-# # 차량 하단의 15% 이상이 각 주차면의 구별되는 부분에 들어오면 점유로 본다. 카메라 각도에 맞춰 이 값을 조정할 수 있다.
-# # 샘플링한 프레임에서 계속 가려진 주차면은 자동 인식 결과에서 빠질 수 있다.
-# # 주차면 ID는 영상별로 부여한다. 카메라가 움직이면 고정 좌표가 어긋날 수 있다.
-# # 빈 영상, 손상된 영상, FPS가 없는 파일, 지원하지 않는 코덱은 사용자에게 어떤 오류를 돌려줄지 정해야 한다.
-# # 가중치가 없고 인터넷 연결이 안 되는 경우 및 저장 디스크가 부족한 경우의 처리는 별도로 정해야 한다.
-# # 결과 영상에는 원본 음성이 포함되지 않는다. 영상의 가변 프레임 간격은 출력에서 고정 FPS로 저장된다.
-# # 존재하지 않는 영상 ID의 응답과 저장된 MP4 파일의 보관 기간을 정해야 한다.

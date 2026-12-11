@@ -21,3 +21,8 @@ runs/
 # 영상 (용량 큼)
 *.mp4
 *.mov
+
+# 번호판 인식 확인 및 학습에 사용하는 예제 영상
+!/Service/plate/assets/entry_camera.mp4
+!/Service/plate/assets/exit_camera.mp4
+!/Service/plate/assets/plate_training_demo.mp4
