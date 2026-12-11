@@ -13,7 +13,7 @@ import pandas as pd
 import torch
 from ultralytics import YOLO
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common 을 불러오기 위해)
 from common.data_paths import TRAIN_BASE as BASE   # 학습용 원본 데이터 (common/data_paths.py 에서 관리)
 MERGED = os.path.join(BASE, '05_detect_plate_merged')
 SAVE_DIR = os.path.join(BASE, 'results', '현승')

@@ -22,18 +22,23 @@ import uvicorn
 from fastapi import APIRouter, FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
-from api.plate_model import PlateRecognizer  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·api 를 불러오기 위해)
+from api.plate_model_onnx import PlateRecognizerOnnx  # noqa: E402  (ONNX, torch 없음)
 
 PORT = 8001
 router = APIRouter(prefix='/plate', tags=['번호판'])
 model = None            # 서버가 켜질 때 한 번만 불러옴
 
 
+def create_model():
+    """C:\\chagokdata\\results\\현승\\onnx\\ 의 모델 3개로 번호판 인식 (torch 필요 없음)"""
+    return PlateRecognizerOnnx()
+
+
 def get_model():
     global model
     if model is None:
-        model = PlateRecognizer()
+        model = create_model()
     return model
 
 
@@ -46,7 +51,8 @@ def to_image(data: bytes):
 
 @router.get('/health')
 def health():
-    return {'상태': 'ready' if model is not None else 'loading', '장치': model.device if model else None}
+    return {'상태': 'ready' if model is not None else 'loading', '장치': model.device if model else None,
+            '엔진': model.engine if model else None}
 
 
 @router.post('/image')

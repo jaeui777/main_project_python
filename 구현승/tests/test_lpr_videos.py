@@ -4,8 +4,8 @@ import os
 import sys
 import time
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·demo·api 를 불러오기 위해)
-from api.plate_model import PlateRecognizer  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # 구현승 폴더 (common·api 를 불러오기 위해)
+from api.plate_api import create_model  # noqa: E402  (서버와 같은 ONNX 모델)
 from common.data_paths import VIDEO_DIR  # noqa: E402
 
 TESTS = {
@@ -13,7 +13,8 @@ TESTS = {
     'lpr_exit.mp4':  ['78나9012', '34바5678', '12가3456'],
 }
 
-model = PlateRecognizer()
+model = create_model()
+print('엔진:', model.engine, '/ 장치:', model.device)
 for name, answer in TESTS.items():
     t = time.time()
     res = model.recognize_video(os.path.join(VIDEO_DIR, name))
