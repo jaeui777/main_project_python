@@ -1,9 +1,16 @@
-from wook.check import check as generate_number
+from importlib.util import find_spec
+
+from hoonseok.hoonseok import router as hoonseok_router
 from wook.park import parkseat
 from wook.wook_v2 import app, main
 
-app.add_api_route("/check", generate_number, methods=["GET"])
+# 과거 체크아웃에만 있는 숫자 생성 API는 모듈이 있을 때 등록한다.
+if find_spec("wook.check") is not None:
+    from wook.check import check as generate_number
+
+    app.add_api_route("/check", generate_number, methods=["GET"])
 app.add_api_route("/parkseat", parkseat, methods=["POST"])
+app.include_router(hoonseok_router)
 
 
 if __name__ == "__main__":
