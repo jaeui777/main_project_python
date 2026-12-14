@@ -5,6 +5,7 @@ from typing import BinaryIO
 from pydantic import BaseModel
 
 from Service import plate_service, vehicle_match_session
+from Service.plate_video_io import VideoProgress
 
 
 class ScanVehicle(BaseModel):
@@ -29,18 +30,23 @@ def scan_uploaded_video(
     source: BinaryIO,
     filename: str | None,
     step: int = 1,
+    *,
+    progress: VideoProgress | None = None,
 ) -> PlateScanReport:
     scan_results: dict[int, str] = {}
     vehicles: list[ScanVehicle] = []
     with vehicle_match_session.scan_session(session_id) as scan:
-        with plate_service.stream_video_results(source, filename, step) as results:
+        options = {'checkpoint': progress.checkpoint} if progress is not None else {}
+        with plate_service.stream_video_results(source, filename, step, **options) as results:
+            if progress is not None:
+                progress.ready()
             for result in results:
                 candidate = result['번호판']
                 status = result['상태']
                 plate = candidate if status == 'OK' else None
                 slot = scan.append(plate)
                 scan_results[slot.order] = slot.result
-                vehicles.append(ScanVehicle(
+                vehicle = ScanVehicle(
                     order=slot.order,
                     plate=plate,
                     ocr_candidate=candidate,
@@ -49,9 +55,15 @@ def scan_uploaded_video(
                     frames_read=result['읽은장수'],
                     first_seen_sec=result['처음초'],
                     last_read_sec=result['마지막초'],
-                ))
-        return PlateScanReport(
+                )
+                vehicles.append(vehicle)
+                if progress is not None:
+                    progress.vehicle(vehicle, slot.result)
+        report = PlateScanReport(
             session_id=session_id,
             scan_results=scan_results,
             vehicles=vehicles,
         )
+        if progress is not None:
+            progress.checkpoint()
+    return report

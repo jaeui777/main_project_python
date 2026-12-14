@@ -4,13 +4,15 @@
 import os
 import shutil
 import tempfile
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from itertools import chain, pairwise
 from pathlib import Path
 from struct import Struct, unpack
-from typing import BinaryIO
+from typing import BinaryIO, Protocol
 
 import cv2
+from pydantic import BaseModel
 
 
 _INCOMPLETE_VIDEO = '영상 파일이 중간에서 끊겼어요. 원본 영상을 다시 올려 주세요.'
@@ -20,8 +22,14 @@ class InvalidVideoError(ValueError):
     """파일이 없거나 OpenCV에서 영상을 열 수 없다."""
 
 
+class VideoProgress(Protocol):
+    def ready(self) -> None: ...
+    def vehicle(self, vehicle: BaseModel, result: str) -> None: ...
+    def checkpoint(self) -> None: ...
+
+
 @contextmanager
-def stage_video(file: BinaryIO, filename: str | None):
+def stage_video(file: BinaryIO, filename: str | None, *, checkpoint: Callable[[], None] | None = None):
     """업로드를 인식에 사용할 임시 파일에 저장하고 분석 후 정리한다."""
     suffix = Path(filename or '').suffix
     if len(suffix) > 10 or not (suffix.isascii() and suffix[1:].isalnum()):
@@ -29,7 +37,12 @@ def stage_video(file: BinaryIO, filename: str | None):
     with tempfile.TemporaryDirectory(prefix='plate_upload_') as directory:
         path = Path(directory) / ('input' + suffix)
         with path.open('wb') as upload:
-            shutil.copyfileobj(file, upload)
+            for block in iter(lambda: file.read(shutil.COPY_BUFSIZE), b''):
+                if checkpoint is not None:
+                    checkpoint()
+                upload.write(block)
+        if checkpoint is not None:
+            checkpoint()
         if path.stat().st_size == 0:
             raise InvalidVideoError('영상 파일이 비어 있어요.')
         yield path

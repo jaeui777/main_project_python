@@ -123,8 +123,12 @@ class VehicleState:
 
 
 class _ArrivalObservations:
-    def __init__(self, on_arrival: Callable[[int, tuple[int, ...]], None]):
+    def __init__(
+        self, on_arrival: Callable[[int, tuple[int, ...]], None] | None,
+        on_update: Callable[[list[TrackedVehicle]], None] | None = None,
+    ):
         self.on_arrival = on_arrival
+        self.on_update = on_update
         self.vehicles: dict[int, TrackedVehicle] = {}
         self.missing_since: dict[int, float] = {}
         self.observed_frames: Counter[int] = Counter()
@@ -154,7 +158,8 @@ class _ArrivalObservations:
             id_changed = vehicle.track_ids[-1] != state.tracker_id
             if missing_since is not None or id_changed:
                 duration = t - missing_since if missing_since is not None else 0.0
-                self._add_gap(vehicle, duration, recovered=True)
+                vehicle.tracking_gaps.append(self._gap(vehicle, duration, recovered=True))
+                vehicle.tracking_status = "RECOVERED"
             if id_changed:
                 vehicle.track_ids.append(state.tracker_id)
             vehicle.last_frame = frame_number
@@ -177,33 +182,51 @@ class _ArrivalObservations:
         else:
             vehicle.parking_status = "NOT_PARKED"
 
-    def finish(self, end_sec: float, frame_interval: float) -> None:
-        for vehicle_id, since in self.missing_since.items():
-            if end_sec - since > MATCH_LOST_GRACE + EPS:
-                self._add_gap(self.vehicles[vehicle_id], end_sec - since, recovered=False)
-
-        # 큐를 쓰기 전에 순간적으로 생긴 추적 ID를 제외하고 최초 관측 순서를 유지한다.
-        self.vehicles = {
+    def _confirmed(self, t: float, frame_interval: float) -> dict[int, TrackedVehicle]:
+        # 완료 전후에 같은 누적 관측 기준과 최초 관측 순서를 적용한다.
+        confirmed = {
             vid: vehicle for vid, vehicle in self.vehicles.items()
             if (self.observed_frames[vid] - 1) * frame_interval >= MATCH_MIN_OBSERVED_SEC - EPS
         }
-        for vid, vehicle in self.vehicles.items():
-            candidates = [candidate for candidate in vehicle.possible_vehicle_ids if candidate in self.vehicles]
-            vehicle.possible_vehicle_ids = candidates
-            self.on_arrival(vid, tuple(candidates))
+        for vid, vehicle in confirmed.items():
+            updates = {}
+            if vehicle.possible_vehicle_ids:
+                updates['possible_vehicle_ids'] = [
+                    candidate for candidate in vehicle.possible_vehicle_ids if candidate in confirmed
+                ]
+            since = self.missing_since.get(vid)
+            if since is not None and t - since > MATCH_LOST_GRACE + EPS:
+                updates['tracking_status'] = 'LOST'
+                updates['tracking_gaps'] = [*vehicle.tracking_gaps, self._gap(vehicle, t - since, recovered=False)]
+            if updates:
+                confirmed[vid] = vehicle.model_copy(update=updates)
+        return confirmed
+
+    def publish(self, t: float, frame_interval: float) -> None:
+        if self.on_update is not None:
+            self.on_update(list(self._confirmed(t, frame_interval).values()))
+
+    def finish(self, end_sec: float, frame_interval: float) -> None:
+        self.vehicles = self._confirmed(end_sec, frame_interval)
+        if self.on_arrival is not None:
+            for vid, vehicle in self.vehicles.items():
+                self.on_arrival(vid, tuple(vehicle.possible_vehicle_ids))
+        if self.on_update is not None:
+            self.on_update(list(self.vehicles.values()))
 
     @staticmethod
-    def _add_gap(vehicle: TrackedVehicle, duration: float, *, recovered: bool) -> None:
-        vehicle.tracking_gaps.append(TrackingGap(
+    def _gap(vehicle: TrackedVehicle, duration: float, *, recovered: bool) -> TrackingGap:
+        return TrackingGap(
             last_seen_sec=vehicle.last_seen_sec,
             duration_sec=round(duration, 3),
             recovered=recovered,
             exceeded_grace=duration > MATCH_LOST_GRACE + EPS,
-        ))
-        vehicle.tracking_status = "RECOVERED" if recovered else "LOST"
+        )
 
 
-def detect_parking_spaces(video_path: Path, model) -> dict[str, np.ndarray]:
+def detect_parking_spaces(
+    video_path: Path, model, *, checkpoint: Callable[[], None] | None = None,
+) -> dict[str, np.ndarray]:
     obs: list[tuple[float, float, np.ndarray]] = []
     # slot.onnx에서는 처음부터 차 있는 주차면도 분석 대상에 포함한다.
     classes = [0, 1] if model.task == "detect" else [PARKING_CLASS_ID]
@@ -215,6 +238,8 @@ def detect_parking_spaces(video_path: Path, model) -> dict[str, np.ndarray]:
         interval = round(fps * SCAN_INTERVAL) if isfinite(fps) else 1
         step = max(1, interval, (n + MAX_SCAN_FRAMES - 1) // MAX_SCAN_FRAMES)
         for i in range(0, n, step):
+            if checkpoint is not None:
+                checkpoint()
             if i:
                 cap.set(cv2.CAP_PROP_POS_FRAMES, i)
             ok, frame = cap.read()
@@ -362,16 +387,20 @@ def analyze_parking(video_path: Path, output_path: Path) -> ParkingReport:
 
 
 def analyze_vehicle_arrivals(
-    video_path: Path, on_arrival: Callable[[int, tuple[int, ...]], None],
+    video_path: Path, on_arrival: Callable[[int, tuple[int, ...]], None] | None = None, *,
+    on_update: Callable[[list[TrackedVehicle]], None] | None = None,
+    on_ready: Callable[[], None] | None = None,
+    checkpoint: Callable[[], None] | None = None,
 ) -> list[TrackedVehicle]:
     """영상에서 확인한 차량의 최초 관측 순서로 콜백을 호출하고 추적 결과를 반환한다."""
-    arrivals = _ArrivalObservations(on_arrival)
-    _analyze_parking(video_path, None, arrivals)
+    arrivals = _ArrivalObservations(on_arrival, on_update)
+    _analyze_parking(video_path, None, arrivals, on_ready=on_ready, checkpoint=checkpoint)
     return list(arrivals.vehicles.values())
 
 
 def _analyze_parking(
     video_path: Path, output_path: Path | None, arrivals: _ArrivalObservations | None = None,
+    *, on_ready: Callable[[], None] | None = None, checkpoint: Callable[[], None] | None = None,
 ) -> ParkingReport:
     from ultralytics import YOLO
 
@@ -384,7 +413,14 @@ def _analyze_parking(
     match_arrivals = arrivals is not None
 
     # ByteTrack의 전역 추적 ID가 다른 영상 분석 중 재설정되지 않도록 한다.
-    with TRACKING_LOCK, ExitStack() as stack:
+    with ExitStack() as stack:
+        if checkpoint is None:
+            stack.enter_context(TRACKING_LOCK)
+        else:
+            while not TRACKING_LOCK.acquire(timeout=0.1):
+                checkpoint()
+            stack.callback(TRACKING_LOCK.release)
+            checkpoint()
         cap = open_video(video_path)
         stack.callback(cap.release)
         try:
@@ -398,7 +434,8 @@ def _analyze_parking(
             raise FileNotFoundError(f"차량 추적 모델이 없어요: {VEHICLE_MODEL}")
 
         parking_model = PARKING_MODEL if PARKING_MODEL.is_file() else parking_seat_service.DEFAULT_MODEL
-        spaces = detect_parking_spaces(video_path, parking_seat_service.load_parking_model(parking_model))
+        options = {'checkpoint': checkpoint} if checkpoint is not None else {}
+        spaces = detect_parking_spaces(video_path, parking_seat_service.load_parking_model(parking_model), **options)
         outlines = {sid: np.rint(p).astype(np.int32) for sid, p in spaces.items()}
         dt = 1 / fps
         writer = None
@@ -413,8 +450,12 @@ def _analyze_parking(
         vmodel.add_callback("on_predict_start", set_end2end)
         t = -dt
         frame_number = 0
+        if on_ready is not None:
+            on_ready()
 
         while ok and frame is not None:
+            if checkpoint is not None:
+                checkpoint()
             frame_number += 1
             ts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
             t = ts if isfinite(ts) and ts > t else t + dt
@@ -510,6 +551,8 @@ def _analyze_parking(
 
             states = (lost | vis) if match_arrivals else vis
             unavailable = {sid for st in vis.values() for sid in st.occupied_spaces}
+            if arrivals is not None:
+                arrivals.publish(t, dt)
             if writer is not None:
                 draw_parking_spaces(frame, outlines, unavailable)
                 writer.write(frame)

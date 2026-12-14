@@ -39,6 +39,9 @@ class PlateQueue:
     def take(self) -> ScanSlot | None:
         return self.slots.popleft() if self.slots else None
 
+    def snapshot(self) -> tuple[ScanSlot, ...]:
+        return tuple(self.slots)
+
 
 @dataclass
 class _Session:

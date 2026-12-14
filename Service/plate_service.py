@@ -3,7 +3,7 @@
 
 import logging
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import closing, contextmanager
 from threading import Lock
 from typing import BinaryIO
@@ -81,13 +81,18 @@ def recognize_video(file: BinaryIO, filename: str | None, step: int = 1):
 
 
 @contextmanager
-def stream_video_results(file: BinaryIO, filename: str | None, step: int = 1):
+def stream_video_results(
+    file: BinaryIO, filename: str | None, step: int = 1, *, checkpoint: Callable[[], None] | None = None,
+):
     """업로드와 영상 캡처를 결과가 모두 전송될 때까지 유지한다."""
-    with stage_video(file, filename) as path:
+    with stage_video(file, filename, checkpoint=checkpoint) as path:
         model = get_model()
+        if checkpoint is not None:
+            checkpoint()
         capture = open_video(path)
         try:
-            with closing(model.iter_capture_results(capture, step=max(1, step))) as results:
+            options = {'checkpoint': checkpoint} if checkpoint is not None else {}
+            with closing(model.iter_capture_results(capture, step=max(1, step), **options)) as results:
                 yield results
         finally:
             capture.release()

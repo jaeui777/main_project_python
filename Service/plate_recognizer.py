@@ -241,11 +241,11 @@ class PlateRecognizerOnnx:
         finally:
             cap.release()
 
-    def iter_capture_results(self, cap, step=1, max_cars=None):
+    def iter_capture_results(self, cap, step=1, max_cars=None, *, checkpoint=None):
         """호출자가 연 영상에서 차량별 결과를 보내고, 영상 닫기는 호출자에게 맡긴다."""
-        yield from self._scan_capture(cap, step, max_cars, emit_early=True)
+        yield from self._scan_capture(cap, step, max_cars, emit_early=True, checkpoint=checkpoint)
 
-    def _scan_capture(self, cap, step, max_cars, *, emit_early):
+    def _scan_capture(self, cap, step, max_cars, *, emit_early, checkpoint=None):
         fps = cap.get(cv2.CAP_PROP_FPS) or 25
         votes = Counter()
         completed_cars, read_count, emitted = 0, 0, False
@@ -257,6 +257,8 @@ class PlateRecognizerOnnx:
                     '처음초': first_sec, '마지막초': round(last_seen / fps, 2)}
 
         while True:
+            if checkpoint is not None:
+                checkpoint()
             try:
                 ok, frame = cap.read()
             except cv2.error as error:
