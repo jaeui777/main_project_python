@@ -57,7 +57,6 @@ def main() -> None:
         uvicorn.run(create_app(hoonseok_only=True), host=TEAM_HOST, port=8002)
     else:
         uvicorn.run(app, host=TEAM_HOST, port=TEAM_PORT)
->>>>>>> 853bccf4da9595f31f81de95cb3555e85720aa38
 
 
 if __name__ == "__main__":
