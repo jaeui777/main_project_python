@@ -210,7 +210,7 @@ class PlateRecognizerOnnx:
             return {'번호판': None, '상태': 'NOT_FOUND', '표수': 0, '읽은장수': 0, '후보': []}
         return self.vote(reads)
 
-    def recognize_video(self, path, step=1, max_cars=10):
+    def recognize_video(self, path, step=3, max_cars=10):
         cap = open_video(path)
         try:
             return self._recognize_capture(cap, step, max_cars)

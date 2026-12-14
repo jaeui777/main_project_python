@@ -89,7 +89,7 @@ def plate_frames(files: list[UploadFile] = File(...)):
 
 # 영상(file)과 프레임 간격(step)을 받고 차량별 번호판 결과를 반환한다.
 @router.post('/video')
-def plate_video(file: UploadFile = File(...), step: int = 1):
+def plate_video(file: UploadFile = File(...), step: int = 3):
     """step=2면 2프레임마다 1장만 처리한다."""
     start = time.perf_counter()
     suffix = Path(file.filename or '').suffix
