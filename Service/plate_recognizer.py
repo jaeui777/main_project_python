@@ -1,6 +1,7 @@
+# ~~ 번호판 탐지·OCR·영상 추적을 맡고, 극단 비율 사진을 보정하며 영상을 기본적으로 끝까지 분석한다.
 # 번호판 인식 - 배포용 경량 버전 (torch 없이 onnxruntime + opencv + numpy 만 사용)
 # 예전 torch 버전(plate_model.py, 12/10 삭제)과 기능·규칙이 같음: 사진 / 여러 장 / 영상 → 번호판
-# 배포용 파일 3개는 python -m Service.plate.plate_commands onnx 명령으로 만든다.
+# 배포용 파일 3개는 python -B -m Service.plate_commands onnx 명령으로 만든다.
 import json
 import os
 import re
@@ -9,8 +10,8 @@ from collections import Counter
 import cv2
 import numpy as np
 
-from Service.plate.plate_paths import ONNX_DIR, ONNX_FILENAMES
-from Service.plate.plate_video_io import InvalidVideoError, open_video
+from Service.plate_paths import ONNX_DIR, ONNX_FILENAMES
+from Service.plate_video_io import InvalidVideoError, open_video
 
 YOLO_ONNX, OCR_ONNX, CHARS_JSON = (os.path.join(ONNX_DIR, name) for name in ONNX_FILENAMES)
 
@@ -63,13 +64,25 @@ def letterbox(img, size=640):
     """비율 유지하며 size×size 로 맞추고 남는 곳은 회색(114)으로 채우기 (YOLO 학습 때와 같은 방식)"""
     h, w = img.shape[:2]
     r = min(size / h, size / w)
-    nh, nw = round(h * r), round(w * r)
+    nh, nw = max(1, round(h * r)), max(1, round(w * r))
     if (nh, nw) != (h, w):
         img = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
     top, left = (size - nh) // 2, (size - nw) // 2
     canvas = np.full((size, size, 3), 114, np.uint8)
     canvas[top:top + nh, left:left + nw] = img
     return canvas, r, left, top
+
+
+def _vote_confirmed(count, read_count):
+    return count >= max(MIN_VOTES, read_count * VOTE_RATIO)
+
+
+def _vote_result(votes, read_count):
+    top = votes.most_common(3)
+    best, count = top[0] if top else (None, 0)
+    return {'번호판': best, '상태': 'OK' if _vote_confirmed(count, read_count) else 'NEEDS_CHECK',
+            '표수': count, '읽은장수': read_count,
+            '후보': [{'번호판': text, '표수': votes_count} for text, votes_count in top]}
 
 
 class PlateRecognizerOnnx:
@@ -80,7 +93,7 @@ class PlateRecognizerOnnx:
             raise FileNotFoundError(
                 f'번호판 모델이 없어요: {ONNX_DIR}\n'
                 'plate_yolo.onnx, plate_ocr.onnx, ocr_chars.json 파일을 모두 넣어 주세요. '
-                '팀원에게 모델을 받거나 python -m Service.plate.plate_commands onnx 명령으로 변환할 수 있어요.'
+                '팀원에게 모델을 받거나 python -B -m Service.plate_commands onnx 명령으로 변환할 수 있어요.'
             )
 
         import onnxruntime as ort
@@ -144,7 +157,7 @@ class PlateRecognizerOnnx:
         if w <= MAX_W:
             return img, 1.0
         s = MAX_W / w
-        return cv2.resize(img, (MAX_W, int(h * s))), s
+        return cv2.resize(img, (MAX_W, max(1, int(h * s)))), s
 
     def find_plates(self, img):
         dets = self.detect(img)
@@ -180,13 +193,7 @@ class PlateRecognizerOnnx:
 
     @staticmethod
     def vote(reads):
-        votes = Counter(t for t, ok in reads if ok)
-        if not votes:
-            return {'번호판': None, '상태': 'NEEDS_CHECK', '표수': 0, '읽은장수': len(reads), '후보': []}
-        best, count = votes.most_common(1)[0]
-        ok = count >= max(MIN_VOTES, len(reads) * VOTE_RATIO)
-        return {'번호판': best, '상태': 'OK' if ok else 'NEEDS_CHECK', '표수': count,
-                '읽은장수': len(reads), '후보': [{'번호판': t, '표수': c} for t, c in votes.most_common(3)]}
+        return _vote_result(Counter(text for text, valid in reads if valid), len(reads))
 
     # ---------- API 기능 3개 ----------
     def recognize_image(self, img):
@@ -210,23 +217,44 @@ class PlateRecognizerOnnx:
             return {'번호판': None, '상태': 'NOT_FOUND', '표수': 0, '읽은장수': 0, '후보': []}
         return self.vote(reads)
 
-    def recognize_video(self, path, step=3, max_cars=10):
+    def recognize_video(self, path, step=1, max_cars=None):
+        """영상 전체의 차량별 추적 및 최종 투표 결과를 반환한다."""
         cap = open_video(path)
         try:
-            return self._recognize_capture(cap, step, max_cars)
+            results = self._scan_capture(cap, step, max_cars, emit_early=False)
+            cars = []
+            while True:
+                try:
+                    cars.append(next(results))
+                except StopIteration as finished:
+                    return {'차량수': len(cars), '차량목록': cars, '전체프레임': finished.value}
         finally:
             cap.release()
 
-    def _recognize_capture(self, cap, step, max_cars):
+    def iter_video_results(self, path, step=1, max_cars=None):
+        """차량마다 확정 시점 또는 추적 종료 시점의 결과를 한 건씩 전달한다."""
+        if max_cars is not None and max_cars <= 0:
+            return
+        cap = open_video(path)
+        try:
+            yield from self.iter_capture_results(cap, step, max_cars)
+        finally:
+            cap.release()
+
+    def iter_capture_results(self, cap, step=1, max_cars=None):
+        """호출자가 연 영상에서 차량별 결과를 보내고, 영상 닫기는 호출자에게 맡긴다."""
+        yield from self._scan_capture(cap, step, max_cars, emit_early=True)
+
+    def _scan_capture(self, cap, step, max_cars, *, emit_early):
         fps = cap.get(cv2.CAP_PROP_FPS) or 25
-        cars, reads = [], []
+        votes = Counter()
+        completed_cars, read_count, emitted = 0, 0, False
         target, streak, lost, state, last_box = None, 0, 0, '찾는 중', None
         first_sec = idx = last_seen = 0
 
-        def close_car():
-            if reads:
-                cars.append({'순서': len(cars) + 1, **self.vote(reads),
-                             '처음초': first_sec, '마지막초': round(last_seen / fps, 2)})
+        def vehicle_result():
+            return {'순서': completed_cars + 1, **_vote_result(votes, read_count),
+                    '처음초': first_sec, '마지막초': round(last_seen / fps, 2)}
 
         while True:
             try:
@@ -250,26 +278,41 @@ class PlateRecognizerOnnx:
                     streak = streak + 1 if target is not None and follow(target, [cand]) else 1
                     target = cand[0]
                     if streak >= START_FRAMES:
-                        state, lost, reads, first_sec = '추적 중', 0, [], round(idx / fps, 2)
+                        state, lost, first_sec = '추적 중', 0, round(idx / fps, 2)
                 else:
                     streak, target = 0, None
             if state == '추적 중':
                 hit = follow(target, dets)
                 if hit:
                     target, lost, last_seen = hit[0], 0, idx
-                    reads.append(self.read_plate(frame, hit[0]))
+                    if not emitted:
+                        text, valid = self.read_plate(frame, hit[0])
+                        read_count += 1
+                        if valid:
+                            votes[text] += 1
+                            # 기준은 읽은 장수와 함께 높아지므로 새 표를 받은 후보만 확정될 수 있다.
+                            if emit_early and _vote_confirmed(votes[text], read_count):
+                                emitted = True
+                                yield vehicle_result()
+                                if max_cars is not None and completed_cars + 1 >= max_cars:
+                                    return idx
                 else:
                     lost += step
                     if lost >= LOST_FRAMES:
-                        close_car()
-                        last_box, target, streak, lost, reads = target, None, 0, 0, []
-                        state = '찾는 중' if len(cars) < max_cars else '끝'
-            if state == '끝':
-                break
+                        if read_count:
+                            if not emitted:
+                                yield vehicle_result()
+                            completed_cars += 1
+                        if max_cars is not None and completed_cars >= max_cars:
+                            return idx
+                        last_box, target, streak, lost = target, None, 0, 0
+                        votes.clear()
+                        read_count, emitted = 0, False
+                        state = '찾는 중'
             idx += 1
-        if state == '추적 중':
-            close_car()
-        return {'차량수': len(cars), '차량목록': cars, '전체프레임': idx}
+        if state == '추적 중' and read_count and not emitted:
+            yield vehicle_result()
+        return idx
 
 
 def create_model() -> PlateRecognizerOnnx:

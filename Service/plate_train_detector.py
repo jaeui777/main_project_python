@@ -1,6 +1,7 @@
+# ~~ YOLO 번호판 탐지기를 학습하며, 실행 경로와 model/의 사전학습 가중치 경로를 연결합니다.
 # 번호판 탐지 데이터 합치기 -> YOLO26n(최신 YOLO) 전이학습 -> 장면 사진 40장 탐지+OCR 테스트
 # (예전 YOLOv8n 결과는 plate_baseline 폴더에 그대로 남아 있음)
-# 실행: python -m Service.plate.training.train_plate_detector
+# 실행: python -m Service.plate_train_detector
 import os
 import re
 import subprocess
@@ -15,15 +16,15 @@ import torch
 from ultralytics import YOLO
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from Service.plate.plate_paths import REPO_ROOT, TRAIN_BASE, require_dir, require_file  # noqa: E402
+from Service.plate_paths import REPO_ROOT, TRAIN_BASE, require_dir, require_file  # noqa: E402
 
 MERGED = os.path.join(TRAIN_BASE, '05_detect_plate_merged')
 DATA_YAML = os.path.join(MERGED, 'data.yaml')
 SAVE_DIR = os.path.join(TRAIN_BASE, 'results', '현승')
 SCENE_DIR = os.path.join(TRAIN_BASE, '04_scene_test_front', 'selected_test_40')
-MODEL = os.path.join(REPO_ROOT, 'yolo26n.pt')  # 사전학습 가중치는 항상 저장소 기준으로 찾는다.
+MODEL = os.path.join(REPO_ROOT, 'model', 'yolo26n.pt')  # 사전학습 가중치는 모델 폴더에 둔다.
 RUN_NAME = 'plate_yolo26'  # 결과 폴더 이름 (YOLOv8n은 plate_baseline)
 
 
@@ -41,7 +42,7 @@ def main():
         merge_script = os.path.join(TRAIN_BASE, 'scripts', 'merge_plate_datasets.py')
         require_file(merge_script, '탐지 데이터 병합 스크립트')
         print('데이터 합치는 중...')
-        subprocess.run([sys.executable, merge_script], cwd=TRAIN_BASE, check=True)
+        subprocess.run([sys.executable, '-B', merge_script], cwd=TRAIN_BASE, check=True)
     require_file(DATA_YAML, '번호판 탐지 학습 설정')
     print('합친 데이터:', os.listdir(MERGED))
 

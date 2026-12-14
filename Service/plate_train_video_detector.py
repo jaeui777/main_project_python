@@ -1,9 +1,10 @@
+# ~~ 라벨이 있는 영상으로 탐지기를 추가 학습하며, 이동한 영상·라벨·실행 경로를 연결합니다.
 # 영상 전이학습: 한국 번호판 합성 영상의 프레임으로 번호판 탐지 YOLO를 한 번 더 학습
 # - 출발점: 번호판 YOLO26 가중치, 없으면 이전 plate_baseline 가중치
 # - 정답 박스: plate_training_labels.csv (합성할 때 번호판을 붙인 정확한 위치, car1 = 첫 번째 차, car2 = 다음 차)
 # - 탐지할 때처럼 640 조각으로 잘라서 학습 (작은 번호판도 크게 보이게)
 # - 5프레임마다 1장은 검증용으로 빼서 학습에 안 씀
-# 실행: python -m Service.plate.training.train_plate_video_detector   → 다음에 python -m Service.plate.training.export_plate_onnx
+# 실행: python -m Service.plate_train_video_detector → 다음에 python -m Service.plate_export_onnx
 import json
 import os
 import random
@@ -18,9 +19,9 @@ import torch
 from ultralytics import YOLO
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from Service.plate.plate_paths import (  # noqa: E402
+from Service.plate_paths import (  # noqa: E402
     BASE,
     BUNDLED_TRAIN_BASE,
     PLATE_TRAINING_LABELS,
@@ -28,7 +29,7 @@ from Service.plate.plate_paths import (  # noqa: E402
     TRAIN_BASE,
     require_file,
 )
-from Service.plate.plate_video_io import InvalidVideoError, open_video  # noqa: E402
+from Service.plate_video_io import InvalidVideoError, open_video  # noqa: E402
 
 SAVE_DIR = os.path.join(TRAIN_BASE, 'results', '현승')
 DATA_DIR = os.path.join(SAVE_DIR, 'video_dataset')
@@ -171,4 +172,4 @@ if __name__ == '__main__':
         exist_ok=True,
     )
     print('\n새 가중치:', os.path.join(SAVE_DIR, run_name, 'weights', 'best.pt'))
-    print('다음: python -m Service.plate.training.export_plate_onnx (새 가중치를 ONNX로 바꿔서 팀원에게 공유)')
+    print('다음: python -m Service.plate_export_onnx (새 가중치를 ONNX로 바꿔서 팀원에게 공유)')

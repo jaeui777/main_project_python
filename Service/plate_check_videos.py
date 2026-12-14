@@ -1,6 +1,7 @@
+# ~~ 로컬 ONNX 입출구 영상 인식을 검사하며, 이동한 영상·인식기 경로를 연결합니다.
 """로컬 ONNX 모델로 입구와 출구 영상의 인식 결과를 확인한다.
 
-실행: python -m Service.plate.checks.check_plate_videos
+실행: python -m Service.plate_check_videos
 """
 
 import sys
@@ -8,11 +9,11 @@ import time
 from pathlib import Path
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from Service.plate.plate_paths import ENTRY_VIDEO, EXIT_VIDEO  # noqa: E402
-from Service.plate.plate_recognizer import create_model  # noqa: E402
-from Service.plate.plate_video_io import InvalidVideoError  # noqa: E402
+from Service.plate_paths import ENTRY_VIDEO, EXIT_VIDEO  # noqa: E402
+from Service.plate_recognizer import create_model  # noqa: E402
+from Service.plate_video_io import InvalidVideoError  # noqa: E402
 
 TESTS = {
     ENTRY_VIDEO: ['12가3456', '34바5678', '78나9012'],

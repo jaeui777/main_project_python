@@ -1,3 +1,4 @@
+# ~~ Wook 주차 API에서 잘못된 영상, 모델 누락, 없는 결과 파일을 구분해 응답한다.
 """Wook의 Spring 연결 확인, 영상 주차 분석, 사진 주차면 검출 API를 정의한다."""
 
 from random import randint
@@ -8,6 +9,7 @@ from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 
 from Service import parking_seat_service, parking_video_service
+from Service.plate_video_io import InvalidVideoError
 
 router = APIRouter(tags=["주차면"])
 
@@ -26,7 +28,11 @@ def generate_number() -> int:
 
 # POST /check
 # 멀티파트 필드 video로 영상을 받아 주차 이력, 점유 상태, 결과 영상 다운로드 URL을 반환한다.
-@router.post("/check", summary="영상에서 주차 상태 확인")
+@router.post(
+    "/check",
+    summary="영상에서 주차 상태 확인",
+    responses={400: {"description": "읽을 수 없는 영상"}, 503: {"description": "분석 모델 없음"}},
+)
 def check_parking(
     request: Request,
     video: Annotated[
@@ -34,7 +40,12 @@ def check_parking(
         File(description="주차 상태를 확인할 영상", json_schema_extra={"format": "binary"}),
     ],
 ) -> ParkingResponse:
-    video_id, report = parking_video_service.analyze_uploaded_video(video.file)
+    try:
+        video_id, report = parking_video_service.analyze_uploaded_video(video.file)
+    except InvalidVideoError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
     return ParkingResponse(
         **report.model_dump(),
         video_id=video_id,
@@ -49,11 +60,17 @@ def check_parking(
     name="download_video",
     summary="주차 상태 표시 영상 다운로드",
     response_class=FileResponse,
-    responses={200: {"content": {"video/mp4": {"schema": {"type": "string", "format": "binary"}}}}},
+    responses={
+        200: {"content": {"video/mp4": {"schema": {"type": "string", "format": "binary"}}}},
+        404: {"description": "결과 영상 없음"},
+    },
 )
 def download_video(video_id: UUID) -> FileResponse:
+    path = parking_video_service.result_video_path(video_id)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="결과 영상을 찾을 수 없습니다.")
     return FileResponse(
-        parking_video_service.result_video_path(video_id),
+        path,
         media_type="video/mp4",
         filename=f"parking-{video_id}.mp4",
     )

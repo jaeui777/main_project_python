@@ -1,3 +1,4 @@
+# ~~ 번호판 샘플 영상은 포함하고 팀원용 chagokdata 묶음은 Git에서 제외한다.
 # 가상환경
 .venv/
 venv/
@@ -13,6 +14,9 @@ __pycache__/
 runs/
 *.pt
 
+# 번호판 배포 모델과 학습 자료는 팀원에게 별도로 받는다.
+/chagokdata/
+
 *wook\ignore
 *gitignore
 *.pth
@@ -22,7 +26,7 @@ runs/
 *.mp4
 *.mov
 
-# 번호판 인식 확인 및 학습에 사용하는 예제 영상
-!/Service/plate/assets/entry_camera.mp4
-!/Service/plate/assets/exit_camera.mp4
-!/Service/plate/assets/plate_training_demo.mp4
+# 번호판 확인·학습용 예제 영상은 Git에 포함한다.
+!/assets/plate/entry_camera.mp4
+!/assets/plate/exit_camera.mp4
+!/assets/plate/plate_training_demo.mp4
