@@ -1,6 +1,7 @@
+# ~~ 한국 번호판으로 OCR 모델을 추가 학습하며, 이동한 실행·데이터 경로를 연결합니다.
 # OCR 전이학습 2단계: EasyOCR 한국어 인식 모델(korean_g2)을 번호판 사진으로 추가 학습
-# 먼저 build_ocr_training_labels 모듈을 실행해서 ocr_train_labels.csv를 만들어야 함
-# 실행: python -m Service.plate.training.train_plate_ocr
+# 먼저 Service.plate_build_ocr_training_labels를 실행해서 ocr_train_labels.csv를 만들어야 함
+# 실행: python -m Service.plate_train_ocr
 import os
 import sys
 import time
@@ -15,9 +16,9 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from Service.plate.plate_paths import TRAIN_BASE, require_dir, require_file  # noqa: E402
+from Service.plate_paths import TRAIN_BASE, require_dir, require_file  # noqa: E402
 
 OCR_ROOT = Path(TRAIN_BASE) / '01_ocr_plate_aihub'
 VALID_DIR = os.path.join(OCR_ROOT, 'OCR불일치수정_261025', '01.데이터', '2.Validation',

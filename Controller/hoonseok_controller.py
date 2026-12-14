@@ -8,7 +8,10 @@ from pydantic import BeforeValidator, Field
 
 from Service.hoonseok_service import (
     DEFAULT_ANGLE,
+    MAX_IMAGE_BYTES,
     OVERLINE_RATIO,
+    ImageTooLargeError,
+    ModelError,
     ShootAngle,
     analyze_image,
     decode_image,
@@ -37,9 +40,11 @@ OverlineInput = Annotated[
 
 
 def read_upload(file: UploadFile):
-    data = file.file.read()
+    data = file.file.read(MAX_IMAGE_BYTES + 1)
     try:
         return decode_image(data)
+    except ImageTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -47,6 +52,9 @@ def read_upload(file: UploadFile):
 def run_analysis(img, angle, overline_ratio):
     try:
         return analyze_image(img, angle, overline_ratio)
+    except ModelError as exc:
+        status = 500 if exc.code == "MODEL_INFERENCE_FAILED" else 503
+        raise HTTPException(status_code=status, detail={"code": exc.code, "model": f"{exc.model}.onnx"}) from exc
     except FileNotFoundError as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

@@ -1,23 +1,30 @@
+# ~~ 통합 FastAPI 진입점에서 평탄화한 서비스 경로를 사용하고 직접 실행 시 바이트코드 캐시 생성을 막는다.
 """Wook·훈석·번호판 라우터를 구성하는 공용 FastAPI 진입점.
 
 `python AppStart.py`로 모든 라우터를 공용 포트에 등록한다. Swagger 경로는 `/swagger`다.
 """
 
 import argparse
+import sys
 
 import uvicorn
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+
 from Controller.hoonseok_controller import router as hoonseok_router
 from Controller.parking_controller import router as parking_router
 from Controller.plate_controller import router as plate_router
+from Controller.plate_scan_controller import router as plate_scan_router
+from Controller.vehicle_parking_match_controller import router as vehicle_parking_match_router
 from Service.server_config import TEAM_HOST, TEAM_PORT
 
 
 def create_app(*, hoonseok_only: bool = False) -> FastAPI:
-    """기본 모드에서 세 기능을 한 앱에 등록하고 기존 훈석 단독 실행도 지원한다."""
+    """통합 주차 분석과 기존 훈석 단독 실행을 지원한다."""
     app = FastAPI(
         title="차곡 - 훈석 주차 분석 API" if hoonseok_only else "차곡 - 주차 분석 API",
         docs_url="/docs" if hoonseok_only else "/swagger",
@@ -31,6 +38,8 @@ def create_app(*, hoonseok_only: bool = False) -> FastAPI:
         app.include_router(parking_router)
         # 번호판 요청은 /plate 아래에서 처리하고 ONNX 모델은 요청이 들어올 때 불러온다.
         app.include_router(plate_router)
+        app.include_router(plate_scan_router)
+        app.include_router(vehicle_parking_match_router)
         app.add_api_route("/docs", legacy_docs, methods=["GET"], include_in_schema=False)
     # 훈석 라우터는 /hoonseok 접두사를 사용해 사진 판정 경로를 구분한다.
     app.include_router(hoonseok_router)
@@ -57,7 +66,6 @@ def main() -> None:
         uvicorn.run(create_app(hoonseok_only=True), host=TEAM_HOST, port=8002)
     else:
         uvicorn.run(app, host=TEAM_HOST, port=TEAM_PORT)
->>>>>>> 853bccf4da9595f31f81de95cb3555e85720aa38
 
 
 if __name__ == "__main__":

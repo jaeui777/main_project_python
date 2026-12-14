@@ -1,3 +1,4 @@
+# ~~ Wook 사진 분석에서 좌우 영역의 축소 크기를 검증하고 영상 분석과 모델·좌표 변환을 공용으로 쓴다.
 """Wook의 사진 주차면 검출 서비스.
 
 중앙 통로 양쪽에서 주차면 다각형을 찾고 좌우 주차면에 번호를 부여한다.
@@ -15,44 +16,73 @@ import numpy as np
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_MODEL = PROJECT_ROOT / "model" / "best.onnx"
+DEFAULT_MODEL = PROJECT_ROOT / "model" / "slot.onnx"
+PARKING_IMAGE_SIZE = 640
 MAX_BAYS_PER_SIDE = 10
 AISLE_HALF_WIDTH_FRACTION = 0.10
 BOTTOM_MARGIN_FRACTION = 0.01
 DUPLICATE_OVERLAP = 0.65
+_IMAGE_ERROR = "Cannot decode uploaded image."
 
 _MODEL_CACHE = {}
 _MODEL_LOCK = Lock()
 
 
-def get_model(model_path: Path = DEFAULT_MODEL):
-    """Load the YOLO segmentation model once and reuse it across requests."""
-    if model_path not in _MODEL_CACHE:
-        if not model_path.is_file():
-            raise FileNotFoundError(f"Parking model not found: {model_path}")
-        from ultralytics import YOLO
+def load_parking_model(model_path: Path):
+    """Load a fresh YOLO predictor with the task declared in the model."""
+    if not model_path.is_file():
+        raise FileNotFoundError(f"Parking model not found: {model_path}")
+    from ultralytics import YOLO
 
-        _MODEL_CACHE[model_path] = YOLO(str(model_path), task="segment")
+    task = "segment"
+    if model_path.suffix.lower() == ".onnx":
+        from onnx import load_model
+
+        metadata = load_model(str(model_path), load_external_data=False).metadata_props
+        task = next((item.value for item in metadata if item.key == "task"), task)
+    if task not in {"detect", "segment"}:
+        raise ValueError(f"Unsupported parking model task: {task}")
+    return YOLO(str(model_path), task=task)
+
+
+def get_model(model_path: Path = DEFAULT_MODEL):
+    if model_path not in _MODEL_CACHE:
+        _MODEL_CACHE[model_path] = load_parking_model(model_path)
     return _MODEL_CACHE[model_path]
+
+
+def scored_parking_contours(result, task: str):
+    """Pair each parking contour with its confidence for detection and segmentation models."""
+    boxes = result.boxes
+    if boxes is None:
+        return ()
+    if result.masks is not None:
+        contours = result.masks.xy
+    elif task == "detect":
+        # 탐지 모델의 사각형을 기존 polygon 응답에 맞춰 네 꼭짓점으로 표현한다.
+        contours = [
+            [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+            for x1, y1, x2, y2 in boxes.xyxy.cpu().tolist()
+        ]
+    else:
+        return ()
+    return zip(boxes.conf.cpu().tolist(), contours)
 
 
 def detect_row(model, image: np.ndarray, start_x: int, stop_x: int) -> list[np.ndarray]:
     height, width = image.shape[:2]
     result = model.predict(
         image[:, start_x:stop_x],
-        imgsz=640,
+        imgsz=PARKING_IMAGE_SIZE,
         conf=0.35,
         classes=[0],
         device="cpu",
         verbose=False,
     )[0]
-    if result.masks is None:
-        return []
-
     center_x = width / 2
     aisle_half_width = width * AISLE_HALF_WIDTH_FRACTION
     bottom_limit = height * (1 - BOTTOM_MARGIN_FRACTION)
-    scored = zip(result.boxes.conf.cpu().tolist(), result.masks.xy)
+    scored = scored_parking_contours(result, model.task)
     selected = []
     # 반쪽 화면 좌표를 원본에 맞춘 뒤 중앙 통로, 하단 및 중복 검출을 거른다.
 
@@ -88,15 +118,23 @@ def detect_row(model, image: np.ndarray, start_x: int, stop_x: int) -> list[np.n
 
 def detect_parking_spaces_bytes(image_bytes: bytes, model_path: Path = DEFAULT_MODEL) -> dict:
     """Return left IDs starting at 1 and right IDs starting at 11, with availability."""
-    image = cv2.imdecode(
-        np.frombuffer(image_bytes, dtype=np.uint8),
-        cv2.IMREAD_COLOR,
-    )
+    if not image_bytes:
+        raise ValueError(_IMAGE_ERROR)
+    try:
+        image = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    except cv2.error as error:
+        raise ValueError(_IMAGE_ERROR) from error
     if image is None:
-        raise ValueError("Cannot decode uploaded image.")
+        raise ValueError(_IMAGE_ERROR)
 
     height, width = image.shape[:2]
+    if width < 2:
+        raise ValueError("Image is too narrow to split into parking rows.")
     midpoint = width // 2
+    for row_width in (midpoint, width - midpoint):
+        scale = PARKING_IMAGE_SIZE / max(height, row_width)
+        if round(min(height, row_width) * scale) == 0:
+            raise ValueError("이미지 가로·세로 비율이 너무 극단적이에요. 주차면이 보이는 일반 사진을 올려 주세요.")
     # 요청들이 같은 YOLO 예측기를 동시에 사용하지 않도록 모델 로드와 추론을 묶는다.
     with _MODEL_LOCK:
         model = get_model(model_path)

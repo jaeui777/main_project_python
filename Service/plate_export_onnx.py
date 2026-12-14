@@ -1,8 +1,9 @@
+# ~~ 탐지·OCR 가중치를 배포용 ONNX와 글자표로 변환하며, 이동한 데이터 경로를 연결합니다.
 # 번호판 모델 2개를 ONNX로 변환 (torch가 설치된 PC에서 한 번만 실행)
 #   영상 추가 학습 가중치 + OCR 가중치·라벨 → 배포 데이터의 results/현승/onnx
 #   생성 파일: plate_yolo.onnx, plate_ocr.onnx, ocr_chars.json
 # 학습한 사람(현승)만 실행 → 나온 onnx 폴더를 팀원·배포 서버에 공유
-# 실행 (main_project_python 폴더, .venv 켠 상태):  python -m Service.plate.training.export_plate_onnx
+# 실행 (.venv를 켠 상태): python -m Service.plate_export_onnx
 # 처음 한 번: pip install onnx onnxruntime
 import json
 import os
@@ -18,9 +19,9 @@ import torch
 from ultralytics import YOLO
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from Service.plate.plate_paths import BASE, BUNDLED_TRAIN_BASE, ONNX_DIR, ONNX_FILENAMES, TRAIN_BASE  # noqa: E402
+from Service.plate_paths import BASE, BUNDLED_TRAIN_BASE, ONNX_DIR, ONNX_FILENAMES, TRAIN_BASE  # noqa: E402
 
 YOLO_OUT, OCR_OUT, CHARS_OUT = (os.path.join(ONNX_DIR, name) for name in ONNX_FILENAMES)
 IMG_H, IMG_W = 64, 256          # OCR 전이학습과 같은 입력 크기

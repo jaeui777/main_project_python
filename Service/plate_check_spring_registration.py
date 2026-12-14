@@ -1,6 +1,7 @@
+# ~~ Spring 차량 등록·승인·반려 흐름을 검사하며, 검사 모듈 실행 위치를 옮겼습니다.
 # 차량 등록 승인 API 테스트 (Spring 8080이 켜져 있어야 함)
 #   회원 user01이 차 2대 등록 → 관리자 admin01이 대기 목록 확인 → 1대 승인, 1대 반려
-# 실행: python -m Service.plate.checks.check_spring_registration
+# 실행: python -m Service.plate_check_spring_registration
 # pending 인수를 붙이면 차량 2대를 등록하고 승인 대기로 남긴다.
 import random
 import sys

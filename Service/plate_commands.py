@@ -1,6 +1,8 @@
+# ~~ 번호판 서버·검사·학습 명령의 경로를 정리하고 차량별 스트리밍 실행을 연결합니다.
 """번호판 API, 샘플 영상 확인, 학습 메뉴를 제공한다.
 
-실행: python -m Service.plate.plate_commands [api|test|lpr|train|yolo26|onnx]
+실행: python -m Service.plate_commands [api|test|lpr|train|yolo26|onnx|stream]
+스트리밍: python -m Service.plate_commands stream [영상경로] [--step N]
 """
 
 import json
@@ -14,7 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent.parent
+ROOT = HERE.parent
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
@@ -26,17 +28,17 @@ HEALTH = f'{PLATE_BASE_URL}/health'
 STARTUP_TIMEOUT = 180
 
 STEPS = {
-    'train': ['training/train_plate_video_detector.py'],
-    'yolo26': ['training/train_plate_detector.py', 'training/train_plate_video_detector.py'],
-    'onnx': ['training/export_plate_onnx.py'],
-    'lpr': ['checks/check_plate_videos.py'],
+    'train': ['plate_train_video_detector.py'],
+    'yolo26': ['plate_train_detector.py', 'plate_train_video_detector.py'],
+    'onnx': ['plate_export_onnx.py'],
+    'lpr': ['plate_check_videos.py'],
 }
 
 
-def run_script(name):
+def run_script(name, *arguments):
     print(f'\n========== {name} ==========', flush=True)
     started = time.monotonic()
-    code = subprocess.call([sys.executable, HERE / name], cwd=ROOT)
+    code = subprocess.call([sys.executable, '-B', HERE / name, *arguments], cwd=ROOT)
     if code:
         raise SystemExit(f'\n{name} 실행 중 오류가 났어요 (코드 {code}). 위 메시지를 확인하세요.')
     print(f'---------- {name} 끝 ({time.monotonic() - started:.0f}초) ----------', flush=True)
@@ -86,10 +88,10 @@ def api_test():
             print(f'\n실행 중인 {TEAM_PORT}번 서버를 확인해요.', flush=True)
         else:
             print('\n========== 통합 API 서버 켜는 중 ==========', flush=True)
-            server = subprocess.Popen([sys.executable, APP_START], cwd=ROOT)
+            server = subprocess.Popen([sys.executable, '-B', APP_START], cwd=ROOT)
 
         wait_for_plate_api(server)
-        run_script('checks/check_plate_api.py')
+        run_script('plate_check_api.py')
     finally:
         if server is not None and server.poll() is None:
             server.terminate()
@@ -97,18 +99,20 @@ def api_test():
             print('테스트에서 켠 통합 API 서버를 껐어요.', flush=True)
 
 
-def main(choice):
+def main(choice, *arguments):
     if choice in STEPS:
         for script in STEPS[choice]:
             run_script(script)
     elif choice == 'api':
-        code = subprocess.call([sys.executable, APP_START], cwd=ROOT)
+        code = subprocess.call([sys.executable, '-B', APP_START], cwd=ROOT)
         if code:
             raise SystemExit(code)
     elif choice == 'test':
         api_test()
+    elif choice == 'stream':
+        run_script('plate_stream_client.py', *arguments)
     else:
-        raise SystemExit(f'모르는 작업이에요: {choice} (api / test / lpr / train / yolo26 / onnx 중 하나)')
+        raise SystemExit(f'모르는 작업이에요: {choice} (api / test / lpr / train / yolo26 / onnx / stream 중 하나)')
     print('\n완료!')
 
 
@@ -118,11 +122,11 @@ if __name__ == '__main__':
     if VENV_PYTHON.is_file() and current_python != os.path.normcase(VENV_PYTHON):
         print('.venv 파이썬으로 다시 실행해요:', VENV_PYTHON, flush=True)
         raise SystemExit(subprocess.call(
-            [VENV_PYTHON, '-m', 'Service.plate.plate_commands', *sys.argv[1:]], cwd=ROOT,
+            [VENV_PYTHON, '-B', '-m', 'Service.plate_commands', *sys.argv[1:]], cwd=ROOT,
         ))
 
     if len(sys.argv) > 1:
-        main(sys.argv[1].lower())
+        main(sys.argv[1].lower(), *sys.argv[2:])
     else:
         print('무엇을 실행할까요?')
         print(f'  1. api    통합 API 서버 켜기 ({TEAM_PORT}번, Ctrl+C로 끄기)')
@@ -132,5 +136,7 @@ if __name__ == '__main__':
         print('  4. train  시연 영상으로 YOLO 추가 학습                 약 10분')
         print('  5. yolo26 최신 YOLO26으로 번호판 탐지 학습 + 영상 학습  약 30~40분')
         print('  6. onnx   학습한 모델을 ONNX로 변환 (팀원 공유용)       약 1분')
+        print('  7. stream 실행 중인 서버에서 차량별 번호판 결과 보기')
         pick = input('번호 입력: ').strip()
-        main({'1': 'api', '2': 'test', '3': 'lpr', '4': 'train', '5': 'yolo26', '6': 'onnx'}.get(pick, pick))
+        choices = {'1': 'api', '2': 'test', '3': 'lpr', '4': 'train', '5': 'yolo26', '6': 'onnx', '7': 'stream'}
+        main(choices.get(pick, pick))

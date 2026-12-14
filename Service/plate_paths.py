@@ -1,11 +1,12 @@
+# ~~ 현재 저장소 안의 chagokdata도 자동 탐색하고 기존 배포·학습 경로를 지원한다.
 """번호판 배포 데이터, 학습 데이터, 저장소 내 시연 영상의 경로를 관리한다."""
 
 import os
 from pathlib import Path
 
-PLATE_ROOT = Path(__file__).resolve().parent
-REPO_ROOT = str(PLATE_ROOT.parents[1])
-VIDEO_DIR = PLATE_ROOT / 'assets'
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = str(PROJECT_ROOT)
+VIDEO_DIR = PROJECT_ROOT / 'assets' / 'plate'
 ENTRY_VIDEO = VIDEO_DIR / 'entry_camera.mp4'
 EXIT_VIDEO = VIDEO_DIR / 'exit_camera.mp4'
 PLATE_TRAINING_VIDEO = VIDEO_DIR / 'plate_training_demo.mp4'
@@ -47,10 +48,19 @@ def deployment_root():
         return absolute_path(configured)
     if has_onnx_models(runtime_data_root(DEFAULT_DIR)):
         return DEFAULT_DIR
-    # 기존 C:\chagokdata에 배포 파일이 없으면 저장소 옆 번호판 묶음을 사용한다.
-    nearby = os.path.join(os.path.dirname(REPO_ROOT), '차량번호판')
-    if runtime_data_root(nearby) != nearby or has_onnx_models(nearby):
-        return nearby
+    # ~~ 저장소 옆에 둔 기존 배포 경로 다음에 저장소 안의 chagokdata를 찾는다.
+    nearby_roots = (
+        str(PROJECT_ROOT.parent / 'chagokdata'),
+        str(PROJECT_ROOT.parent / '차량번호판'),
+        str(PROJECT_ROOT / 'chagokdata'),
+    )
+    for nearby in nearby_roots:
+        if has_onnx_models(runtime_data_root(nearby)):
+            return nearby
+    # ~~ 실행 모델을 먼저 찾고, 학습 자료만 있는 묶음도 사용할 수 있게 한다.
+    for nearby in nearby_roots:
+        if runtime_data_root(nearby) != nearby:
+            return nearby
     return DEFAULT_DIR
 
 
