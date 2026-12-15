@@ -1,4 +1,3 @@
-<!-- # ~~ 훈석 API 실행 문서를 assets로 이동하고 Service의 새 추론·판정 파일 경로를 반영했다. -->
 # 훈석 차량·주차면 분석 API
 
 ## 실행
@@ -22,7 +21,7 @@ Swagger는 `http://127.0.0.1:8000/swagger`에 있다. **훈석 - 차량 및 주�
 | `model/best (4).onnx` | `segment`, `empty` / `occupied`, 640² 입력 | 기존 주차면 모델 보관 |
 | `model/car.onnx` | `detect`, COCO 80개 클래스, 640² 입력 | 기존 차량 탐지 모델 보관 |
 
-Git에서 `*.onnx`를 제외하므로 새 체크아웃에서는 운영용 세 파일을 별도로 받아 같은 경로에 배치한다. 운영 모델은 첫 분석 요청에서 프로세스당 한 번씩 로드하며 CPU ONNX Runtime 세션을 재사용한다. 파일 또는 모델 형식에 문제가 있으면 해당 요청의 503 응답에 모델 이름이 들어간다.
+Git에서 `*.onnx`를 제외하므로 새 체크아웃에서는 운영용 세 파일을 별도로 받아 같은 경로에 배치한다. 운영 모델은 첫 분석 요청에서 프로세스당 한 번씩 로드하며 CPU ONNX Runtime 세션을 재사용한다. 파일 또는 모델 형식에 문제가 있으면 해당 요청이 500으로 실패하고 오류 내용에 모델 이름이 들어간다.
 
 ## API 명세
 
@@ -31,11 +30,11 @@ Git에서 `*.onnx`를 제외하므로 새 체크아웃에서는 운영용 세 �
 | `POST /hoonseok/analyze` | `application/json` |
 | `POST /hoonseok/analyze/image` | `image/jpeg`로 표시한 탐지 및 주차 배치 |
 
-두 API는 `multipart/form-data`의 `file` 필드로 JPG 또는 PNG 주차장 사진 한 장을 받는다. 파일 한도는 15 MiB와 3천만 픽셀이다. 기본 판정은 차량 영역의 아래쪽 40%를 사용하고, 가장 많이 겹친 주차면 밖으로 나온 비율이 0.30 이상이면 선 침범 후보로 분류한다.
+두 API는 `multipart/form-data`의 `file` 필드로 JPG 또는 PNG 주차장 사진 한 장을 받는다. 사진은 위에서 수직으로 찍은 것으로 보고 차량 영역 전체를 판정에 사용하며, 가장 많이 겹친 주차면 밖으로 나온 비율이 0.30 이상이면 선 침범 후보로 분류한다.
 
 | JSON 키 | 내용 |
 | --- | --- |
-| `사진크기`, `촬영각도`, `foot`, `overline_ratio` | 이미지의 `[너비, 높이]`와 적용한 판정 기준 |
+| `사진크기` | 이미지의 `[너비, 높이]` |
 | `요약` | `전체주차면`, `빈자리`, `주차됨`, `차량수`, `위반수`, `violation_candidate_count` |
 | `주차면[]` | `번호`, `상태` 및 `status`(`empty` / `occupied`), `신뢰도`, `다각형`, `bbox` |
 | `차량[]`의 탐지 필드 | `번호`, `좌표`, 대표 탐지의 `신뢰도`, `source`, `label`, `segmentation_polygon`, `obb_polygon`, `obb_confidence` |
@@ -48,7 +47,7 @@ Git에서 `*.onnx`를 제외하므로 새 체크아웃에서는 운영용 세 �
 
 `코드`는 `NORMAL`(정상 배치), `OVERLINE`(주차선 침범), `2SLOT`(두 칸 걸침), `NOPARK`(주차면 밖), `UNKNOWN`(판정 불가) 중 하나다. 정지 여부는 `motion_status: "unverified"`다. `OVERLINE`, `2SLOT`, `NOPARK`는 `violation_status: "candidate"`로 집계한다. 단일 사진의 `위반`과 `위반수`는 각각 `false`, `0`이며, 실제 위반 확정에는 프레임 간 동일 차량 추적과 정지 시간 확인이 필요하다. 주차면 상태와 신뢰도는 주차면 모델의 결과를 사용한다.
 
-이미지를 디코딩할 수 없으면 400, 크기 제한 초과는 413, `file` 누락은 422다. 추론 실패는 500의 `detail.code: "MODEL_INFERENCE_FAILED"`, 모델 파일 누락 또는 로드 실패는 503의 `MODEL_MISSING` 또는 `MODEL_LOAD_FAILED`다. 모델 오류에는 `detail.model`도 포함된다.
+이미지를 디코딩할 수 없으면 400, `file` 누락은 422, 모델 파일 누락은 500(`detail`에 파일 이름과 넣을 폴더 안내)이다.
 
 ## Spring Boot 호출 예시
 
@@ -76,6 +75,6 @@ JsonNode body = response.getBody();
 
 ## 후처리 설정 위치
 
-`Service/hoonseok_inference.py`에서 모델별 신뢰도, NMS, 차량 면적·종횡비, 앙상블 IoU 0.50 및 IoS 0.70을 조정한다. 각 모델에서 종횡비와 크기, 이미지 안 중심점을 검사하고 일반 또는 회전 NMS를 적용한다. Segmentation 외곽선의 볼록 껍질과 OBB의 교집합으로 중복을 찾고 IoU 또는 IoS 조건을 통과한 쌍을 겹침이 큰 순서대로 병합한다. 유효한 Segmentation 외곽선으로 판정하고 함께 매칭된 OBB의 꼭짓점과 신뢰도도 유지한다.
+모든 설정은 `Service/hoonseok_service.py` 위쪽 상수에 있다. 모델별 신뢰도, NMS, 차량 면적·종횡비, 앙상블 IoU 0.50 및 IoS 0.70을 조정한다. 각 모델에서 종횡비와 크기, 이미지 안 중심점을 검사하고 일반 또는 회전 NMS를 적용한다. Segmentation 외곽선의 볼록 껍질과 OBB의 교집합으로 중복을 찾고 IoU 또는 IoS 조건을 통과한 쌍을 겹침이 큰 순서대로 병합한다. IoU가 0.50 이상이면 Segmentation 외곽선으로 판정하고, IoS로만 매칭되면(마스크가 옆 차나 통로까지 번진 경우) 더 작은 쪽 모양으로 판정한다. 매칭된 다른 모델의 좌표와 신뢰도도 응답에 유지한다.
 
-`Service/hoonseok_service.py`에서 주차면 최소 겹침, 두 칸에 걸친 비율, 촬영 각도별 바닥 영역, 주차선 침범 후보 임계값을 관리한다. 탐지 및 판정 임계값은 데이터 검증으로 조정할 초기값이다. 주차선 근처의 판정은 `slot.onnx`가 반환하는 축 정렬 박스로 근사한다.
+같은 파일에서 주차면 최소 겹침, 두 칸에 걸친 비율, 촬영 각도별 바닥 영역, 주차선 침범 후보 임계값을 관리한다. 탐지 및 판정 임계값은 데이터 검증으로 조정할 초기값이다. 주차선 근처의 판정은 `slot.onnx`가 반환하는 축 정렬 박스로 근사한다.
