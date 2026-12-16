@@ -30,3 +30,6 @@ runs/
 !/assets/plate/entry_camera.mp4
 !/assets/plate/exit_camera.mp4
 !/assets/plate/plate_training_demo.mp4
+
+# DB 비밀번호와 주간 리포트 생성 모델 담은 파일
+.env
