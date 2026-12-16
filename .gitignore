@@ -21,6 +21,7 @@ runs/
 *gitignore
 *.pth
 *.onnx
+*.onnx.data
 
 # 영상 (용량 큼)
 *.mp4
@@ -30,3 +31,6 @@ runs/
 !/assets/plate/entry_camera.mp4
 !/assets/plate/exit_camera.mp4
 !/assets/plate/plate_training_demo.mp4
+
+# 챗봇 API 키 등 비밀값
+.env

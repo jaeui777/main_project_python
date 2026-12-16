@@ -15,6 +15,7 @@ from fastapi.responses import RedirectResponse
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+from Controller.chatbot_controller import router as chatbot_router
 from Controller.hoonseok_controller import router as hoonseok_router
 from Controller.parking_controller import router as parking_router
 from Controller.plate_controller import router as plate_router
@@ -40,6 +41,8 @@ def create_app(*, hoonseok_only: bool = False) -> FastAPI:
         app.include_router(plate_router)
         app.include_router(plate_scan_router)
         app.include_router(vehicle_parking_match_router)
+        # 챗봇 요청은 /chatbot 아래에서 처리한다. (관리자 자동화 / 사용자 답변)
+        app.include_router(chatbot_router)
         app.add_api_route("/docs", legacy_docs, methods=["GET"], include_in_schema=False)
     # 훈석 라우터는 /hoonseok 접두사를 사용해 사진 판정 경로를 구분한다.
     app.include_router(hoonseok_router)
