@@ -1,7 +1,7 @@
 # ~~ YOLO 번호판 탐지기를 학습하며, 실행 경로와 model/의 사전학습 가중치 경로를 연결합니다.
 # 번호판 탐지 데이터 합치기 -> YOLO26n(최신 YOLO) 전이학습 -> 장면 사진 40장 탐지+OCR 테스트
 # (예전 YOLOv8n 결과는 plate_baseline 폴더에 그대로 남아 있음)
-# 실행: python -m Service.plate_train_detector
+# 실행: python -m tools.plate.train_detector
 import os
 import re
 import subprocess
@@ -16,7 +16,7 @@ import torch
 from ultralytics import YOLO
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Service.plate_paths import REPO_ROOT, TRAIN_BASE, require_dir, require_file  # noqa: E402
 

@@ -1,7 +1,7 @@
 # ~~ 샘플 영상으로 FastAPI의 사진·프레임·영상 API를 검사하며, 이동한 실행·입력 경로를 연결합니다.
 """통합 서버의 번호판 API를 샘플 입구 영상으로 확인한다.
 
-실행: python -m Service.plate_check_api
+실행: python -m tools.plate.check_api
 """
 
 import json
@@ -12,7 +12,7 @@ import cv2
 import requests
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Service.plate_paths import ENTRY_VIDEO  # noqa: E402
 from Service.plate_video_io import InvalidVideoError, open_video  # noqa: E402
