@@ -21,6 +21,7 @@ from Controller.parking_controller import router as parking_router
 from Controller.plate_controller import router as plate_router
 from Controller.plate_scan_controller import router as plate_scan_router
 from Controller.vehicle_parking_match_controller import router as vehicle_parking_match_router
+from Controller.report_controller import router as report_router
 from Service.server_config import TEAM_HOST, TEAM_PORT
 
 
@@ -43,6 +44,8 @@ def create_app(*, hoonseok_only: bool = False) -> FastAPI:
         app.include_router(vehicle_parking_match_router)
         # 챗봇 요청은 /chatbot 아래에서 처리한다. (관리자 자동화 / 사용자 답변)
         app.include_router(chatbot_router)
+        # AI 주간 리포트 요청은 /report 아래에서 처리한다.
+        app.include_router(report_router)
         app.add_api_route("/docs", legacy_docs, methods=["GET"], include_in_schema=False)
     # 훈석 라우터는 /hoonseok 접두사를 사용해 사진 판정 경로를 구분한다.
     app.include_router(hoonseok_router)
