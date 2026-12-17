@@ -10,7 +10,13 @@ onnxruntime
 ultralytics>=8.3.228
 lap>=0.5.12
 requests
-transformers
+python-dotenv
+langchain_google_genai
+langchain_core
+langchain_text_splitters
+langgraph
+langgraph-checkpoint-postgres
+psycopg[binary]
 psycopg2-binary
 pgvector
-python-dotenv
+transformers
