@@ -22,8 +22,6 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Service.plate_paths import (  # noqa: E402
-    BASE,
-    BUNDLED_TRAIN_BASE,
     PLATE_TRAINING_LABELS,
     PLATE_TRAINING_VIDEO,
     TRAIN_BASE,
@@ -44,11 +42,10 @@ random.seed(0)
 def training_weights():
     checked = []
     for source_run, target_run in (('plate_yolo26', 'plate_video_ft26'), ('plate_baseline', 'plate_video_ft')):
-        for root in dict.fromkeys((TRAIN_BASE, BUNDLED_TRAIN_BASE, BASE)):
-            path = os.path.join(root, 'results', '현승', source_run, 'weights', 'best.pt')
-            if os.path.isfile(path):
-                return path, target_run
-            checked.append(path)
+        path = os.path.join(TRAIN_BASE, 'results', '현승', source_run, 'weights', 'best.pt')
+        if os.path.isfile(path):
+            return path, target_run
+        checked.append(path)
     locations = '\n'.join(checked)
     raise SystemExit(f'영상 추가 학습에 쓸 번호판 가중치가 없어요. 확인한 경로:\n{locations}')
 

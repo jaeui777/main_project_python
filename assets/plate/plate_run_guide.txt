@@ -31,7 +31,7 @@
 
  [누가 무엇을]
    팀원·배포 서버 : 통합 서버 실행 → ONNX 모델 3개 + 프로젝트 루트 requirements.txt
-   현승           : 다시 학습 → export_onnx로 변환 → onnx 폴더를 팀원에게 다시 공유
+   현승           : 다시 학습 → ONNX 변환(export_onnx, export_paddle_onnx) → model\plate 파일을 팀원에게 다시 공유
 
 --------------------------------------------------------------
  0. 처음 한 번만: 환경 준비
@@ -50,48 +50,48 @@
          ※ NVIDIA GPU로 돌리려면 onnxruntime 대신 onnxruntime-gpu
      현승 (다시 학습할 때만):
          pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
-         pip install ultralytics easyocr opencv-python pandas pillow onnx onnxruntime requests
+         pip install ultralytics opencv-python pandas pillow onnx onnxruntime requests
+     현승 (OCR 비교·PaddleOCR 변환할 때만, 별도 가상환경 venv-ocr):
+         pip install paddlepaddle==3.2.0 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
+         pip install paddleocr==3.7.0 onnxruntime pandas
 
- (4) 데이터 폴더 두기 (깃에 안 올라감 → 현승에게 받기)
-     현재처럼 main_project_python 안에 chagokdata를 두거나 저장소 바로 옆에 둠
-       runtime\results\현승\onnx\       plate_yolo.onnx · plate_ocr.onnx · ocr_chars.json
-       training\results\현승\          다시 학습하거나 변환할 때 쓰는 가중치
-       training\01_ocr_plate_aihub\    OCR 학습·검증 라벨
-     Windows 모델 탐색 순서: CHAGOK_DATA → C:\chagokdata → 저장소 옆 chagokdata → 저장소 옆 차량번호판 → 저장소 안 chagokdata
-     다른 위치에 두었으면 PowerShell에서: $env:CHAGOK_DATA="D:\chagokdata"
+ (4) 번호판 모델 넣기 (*.onnx는 깃에 안 올라감 → 현승에게 받기)
+     main_project_python\model\plate\   plate_yolo.onnx · plate_ocr.onnx · ocr_chars.json
+     (욱 모델도 같은 model 폴더에 있음. C:\chagokdata는 더 이상 안 씀)
+     학습 데이터(현승만): 바탕화면 차곡 데이터 (다른 곳이면 $env:CHAGOK_TRAIN_DATA="경로")
      어느 폴더를 쓰는지 확인: python -B -m Service.plate_paths
-     ※ 번호판 API는 runtime의 세 파일을 읽음. training의 체크포인트와 CSV는 학습·ONNX 재변환에 사용함.
-        원본 OCR 이미지와 번호판 탐지 데이터는 전체 재학습 시 별도로 필요함.
-        학습 데이터가 따로 있으면 $env:CHAGOK_TRAIN_DATA 로 지정할 수 있음
-        환경 변수에 상대 경로를 쓰면 프로젝트 루트 기준으로 해석함
 
 
 --------------------------------------------------------------
  1~4. 학습과 ONNX 변환 (현승만, 이미 끝남)
 --------------------------------------------------------------
- ※ 학습 가중치는 학습 데이터 폴더의 results\현승\ 에 저장하고, ONNX는 배포 데이터 폴더에 저장함
+ ※ 학습 가중치는 학습 데이터 폴더의 results\현승\ 에 저장하고, ONNX는 model\plate\ 에 저장함
 
  1) 번호판 위치 YOLO 전이학습 - 최신 YOLO26n 사용 (약 20~30분, GPU 기준)
      python -B -m tools.plate.train_detector
      → results\현승\plate_yolo26\weights\best.pt
        (예전 YOLOv8n 결과: plate_baseline, mAP50 0.970)
 
- 2) OCR 전이학습
-     python -B -m tools.plate.build_ocr_training_labels  # 학습용 정답표 만들기 (8만 장, 몇 분)
-     python -B -m tools.plate.evaluate_base_ocr          # 학습 전 기본 OCR 정확도 (27.8%)
-     python -B -m tools.plate.train_ocr            # OCR 전이학습 (1시간 이상)
-     → results\현승\ocr_finetune\best_ocr.pth  (정확도 72.2%)
+ 2) OCR 전이학습 - PaddleOCR 한국어 PP-OCRv5 (Colab L4 GPU, 10에폭 약 3시간 20분)
+     python -B -m tools.plate.build_ocr_training_labels      # AI Hub 정답표 (8만 장, 몇 분)
+     python -B -m tools.plate.build_paddle_labels --pack     # PaddleOCR 정답표 + Colab 업로드용 zip
+     → zip을 구글 드라이브에 올리고 tools\plate\paddle_ocr_colab.ipynb를 Colab에서 실행
+     → 드라이브 chagok\paddle_plate_rec\inference 를 runs\paddle_plate_rec\inference 에 받기
+     정확도 (검증 1만 장): 기본 EasyOCR 27.8% → 전이학습 EasyOCR 72.2% → 전이학습 PaddleOCR 83.4%
+     비교: python -B -m tools.plate.compare_ocr --engines server paddle_ft --n 10000  (venv-ocr)
 
  3) 시연 영상으로 YOLO 추가 전이학습 (약 10분)
      python -B -m tools.plate.train_video_detector
      → results\현승\plate_video_ft26\weights\best.pt
      ※ python -B -m tools.plate.commands yolo26 명령(메뉴 5번)으로 1)과 3)을 한 번에 실행 가능
 
- 4) ONNX로 변환 (학습할 때마다 한 번, 약 1분) → 메뉴 6번
-     python -B -m tools.plate.export_onnx
-     → 배포 폴더의 results\현승\onnx\ 에 plate_yolo.onnx · plate_ocr.onnx · ocr_chars.json 생성
-     → 마지막 줄 OCR 원래 모델 vs onnx 최대 차이가 0.001 아래면 정상 (12/10: 0.00002)
-     → 이 onnx 폴더를 팀원에게 다시 공유
+ 4) ONNX로 변환 (학습할 때마다 한 번)
+     YOLO (메뉴 6번):  python -B -m tools.plate.export_onnx         → model\plate\plate_yolo.onnx
+     PaddleOCR (venv-ocr):
+         paddlex --paddle2onnx --paddle_model_dir runs/paddle_plate_rec/inference --onnx_model_dir runs/paddle_plate_rec/onnx
+         (Windows에서 DLL 오류가 나면 Linux·Colab에서 변환)
+         python -B -m tools.plate.export_paddle_onnx              → model\plate\plate_ocr.onnx · ocr_chars.json
+     → model\plate 파일 3개를 zip으로 묶어 팀원에게 다시 공유
 
 
 --------------------------------------------------------------
@@ -168,7 +168,7 @@
  학습된 모델을 ONNX로 변환해 기존 인식 규칙과 /plate API 경로를 사용함
  - 번호판 API와 번호판 테스트의 추론 엔진은 ONNX Runtime
  - 모델 준비 확인: http://127.0.0.1:8000/plate/health 에서 상태 ready, 엔진 onnx
- - 배포 서버: 루트 requirements.txt 설치 + runtime\results\현승\onnx\ 폴더
+ - 배포 서버: 루트 requirements.txt 설치 + model\plate\ 폴더
  ※ 단속카메라처럼 폭 1280 미만 영상은 조각 탐지 없이 통째로 찾음 (CPU에서 빠르게)
 
 

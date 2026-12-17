@@ -11,7 +11,7 @@ from typing import BinaryIO
 import cv2
 import numpy as np
 
-from Service.plate_recognizer import PlateRecognizerOnnx, create_model
+from Service.plate_recognizer import DEFAULT_STEP, PlateRecognizerOnnx, create_model
 from Service.plate_video_io import open_video, stage_video
 
 _model: PlateRecognizerOnnx | None = None
@@ -72,7 +72,7 @@ def recognize_frames(files: Iterable[BinaryIO]):
     return result
 
 
-def recognize_video(file: BinaryIO, filename: str | None, step: int = 1):
+def recognize_video(file: BinaryIO, filename: str | None, step: int = DEFAULT_STEP):
     start = time.perf_counter()
     with stage_video(file, filename) as path:
         result = get_model().recognize_video(path, step=max(1, step))
@@ -82,7 +82,7 @@ def recognize_video(file: BinaryIO, filename: str | None, step: int = 1):
 
 @contextmanager
 def stream_video_results(
-    file: BinaryIO, filename: str | None, step: int = 1, *, checkpoint: Callable[[], None] | None = None,
+    file: BinaryIO, filename: str | None, step: int = DEFAULT_STEP, *, checkpoint: Callable[[], None] | None = None,
 ):
     """업로드와 영상 캡처를 결과가 모두 전송될 때까지 유지한다."""
     with stage_video(file, filename, checkpoint=checkpoint) as path:

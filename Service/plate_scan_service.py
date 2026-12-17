@@ -29,7 +29,7 @@ def scan_uploaded_video(
     session_id: str,
     source: BinaryIO,
     filename: str | None,
-    step: int = 1,
+    step: int = plate_service.DEFAULT_STEP,
     *,
     progress: VideoProgress | None = None,
 ) -> PlateScanReport:
