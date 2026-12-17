@@ -1,6 +1,6 @@
 # ~~ 기본 EasyOCR 정확도를 평가하며, 이동한 실행·데이터 경로를 연결합니다.
 # 3일차 1단계: EasyOCR 번호판 글자 인식 채점 (readtext + 허용 글자 제한)
-# 실행: python -m Service.plate_evaluate_base_ocr
+# 실행: python -m tools.plate.evaluate_base_ocr
 import os
 import sys
 import re
@@ -14,7 +14,7 @@ import pandas as pd
 import torch
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Service.plate_paths import TRAIN_BASE, require_dir, require_file  # noqa: E402
 

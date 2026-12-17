@@ -1,7 +1,7 @@
 # ~~ 번호판 탐지·OCR·영상 추적을 맡고, 극단 비율 사진을 보정하며 영상을 기본적으로 끝까지 분석한다.
 # 번호판 인식 - 배포용 경량 버전 (torch 없이 onnxruntime + opencv + numpy 만 사용)
 # 예전 torch 버전(plate_model.py, 12/10 삭제)과 기능·규칙이 같음: 사진 / 여러 장 / 영상 → 번호판
-# 배포용 파일 3개는 python -B -m Service.plate_commands onnx 명령으로 만든다.
+# 배포용 파일 3개는 python -B -m tools.plate.commands onnx 명령으로 만든다.
 import json
 import os
 import re
@@ -93,7 +93,7 @@ class PlateRecognizerOnnx:
             raise FileNotFoundError(
                 f'번호판 모델이 없어요: {ONNX_DIR}\n'
                 'plate_yolo.onnx, plate_ocr.onnx, ocr_chars.json 파일을 모두 넣어 주세요. '
-                '팀원에게 모델을 받거나 python -B -m Service.plate_commands onnx 명령으로 변환할 수 있어요.'
+                '팀원에게 모델을 받거나 python -B -m tools.plate.commands onnx 명령으로 변환할 수 있어요.'
             )
 
         import onnxruntime as ort
