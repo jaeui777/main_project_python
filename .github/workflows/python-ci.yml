@@ -1,0 +1,70 @@
+name: Python CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Python check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: .github/workflows/python-ci.yml
+
+      - name: 정적 검사 도구 설치
+        run: python -m pip install 'ruff==0.17.7'
+
+      - name: 모든 Python 소스 문법 검사
+        run: |
+          python - <<'PY'
+          import subprocess
+          from pathlib import Path
+
+          tracked = subprocess.check_output(
+              ["git", "ls-files", "-z", "--", "*.py"]
+          ).decode("utf-8")
+          paths = [Path(name) for name in tracked.split("\0") if name]
+          if not paths:
+              raise SystemExit("검사할 Python 소스가 없습니다.")
+          errors = []
+          for path in paths:
+              try:
+                  compile(path.read_bytes(), str(path), "exec")
+              except (OSError, SyntaxError) as error:
+                  errors.append(f"{path}: {error}")
+          if errors:
+              raise SystemExit("\n".join(errors))
+          print(f"Python 소스 {len(paths)}개 문법 검사 통과")
+          PY
+
+      - name: 실행을 방해하는 정적 오류 검사
+        run: python -m ruff check --target-version py311 --select E9,F63,F7,F82 .
+
+  integration:
+    name: Integration check
+    needs: check
+    uses: ericj706/chagok_deploy/.github/workflows/integration-latest.yml@main
+    with:
+      source_component: python
+      source_repository: ${{ github.repository }}
+      source_ref: ${{ github.sha }}
+    permissions:
+      contents: read
