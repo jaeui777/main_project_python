@@ -89,14 +89,14 @@ def plate_frames(files: list[UploadFile] = File(...)):
 
 # 영상(file)과 프레임 간격(step)을 받고 차량별 번호판 결과를 반환한다.
 @router.post('/video')
-def plate_video(file: UploadFile = File(...), step: int = 1):
+def plate_video(file: UploadFile = File(...), step: int = plate_service.DEFAULT_STEP):
     """step=2면 2프레임마다 1장만 처리한다."""
     with _plate_request():
         return plate_service.recognize_video(file.file, file.filename, step)
 
 
 @router.post('/video/stream', response_class=_PlateStreamResponse, status_code=200)
-def plate_video_stream(file: UploadFile = File(...), step: int = 1):
+def plate_video_stream(file: UploadFile = File(...), step: int = plate_service.DEFAULT_STEP):
     """차량 번호판을 확인할 때마다 NDJSON 이벤트를 한 줄씩 전송한다."""
     with _plate_request(), ExitStack() as resources:
         results = resources.enter_context(plate_service.stream_video_results(file.file, file.filename, step))

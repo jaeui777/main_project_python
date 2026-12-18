@@ -1,6 +1,6 @@
 # ~~ AI Hub 사진과 JSON 정답을 OCR 학습 CSV로 모으며, 이동한 실행·데이터 경로를 연결합니다.
 # OCR 전이학습 1단계: AI Hub Training 사진 + JSON 정답을 CSV 하나로 정리
-# 실행: python -m Service.plate_build_ocr_training_labels
+# 실행: python -m tools.plate.build_ocr_training_labels
 import json
 import os
 import sys
@@ -10,7 +10,7 @@ from pathlib import Path
 import pandas as pd
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Service.plate_paths import TRAIN_BASE, require_dir  # noqa: E402
 

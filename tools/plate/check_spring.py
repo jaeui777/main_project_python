@@ -1,7 +1,7 @@
 # ~~ Spring 입출차 영상 연동을 검사하며, 이동한 실행·입력 경로를 연결합니다.
 """관리자로 로그인해 Spring에 입구와 출구 영상을 올려 확인한다.
 
-실행: python -m Service.plate_check_spring
+실행: python -m tools.plate.check_spring
 """
 
 import sys
@@ -11,7 +11,7 @@ from pathlib import Path
 import requests
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Service.plate_paths import ENTRY_VIDEO, EXIT_VIDEO  # noqa: E402
 from Service.server_config import PLATE_BASE_URL  # noqa: E402

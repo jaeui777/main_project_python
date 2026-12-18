@@ -1,8 +1,8 @@
 # ~~ 번호판 서버·검사·학습 명령의 경로를 정리하고 차량별 스트리밍 실행을 연결합니다.
 """번호판 API, 샘플 영상 확인, 학습 메뉴를 제공한다.
 
-실행: python -m Service.plate_commands [api|test|lpr|train|yolo26|onnx|stream]
-스트리밍: python -m Service.plate_commands stream [영상경로] [--step N]
+실행: python -m tools.plate.commands [api|test|lpr|train|yolo26|onnx|stream]
+스트리밍: python -m tools.plate.commands stream [영상경로] [--step N]
 """
 
 import json
@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parent
+ROOT = HERE.parents[1]
 if not __package__:
     sys.path.insert(0, str(ROOT))
 
@@ -28,10 +28,10 @@ HEALTH = f'{PLATE_BASE_URL}/health'
 STARTUP_TIMEOUT = 180
 
 STEPS = {
-    'train': ['plate_train_video_detector.py'],
-    'yolo26': ['plate_train_detector.py', 'plate_train_video_detector.py'],
-    'onnx': ['plate_export_onnx.py'],
-    'lpr': ['plate_check_videos.py'],
+    'train': ['train_video_detector.py'],
+    'yolo26': ['train_detector.py', 'train_video_detector.py'],
+    'onnx': ['export_onnx.py'],
+    'lpr': ['check_videos.py'],
 }
 
 
@@ -91,7 +91,7 @@ def api_test():
             server = subprocess.Popen([sys.executable, '-B', APP_START], cwd=ROOT)
 
         wait_for_plate_api(server)
-        run_script('plate_check_api.py')
+        run_script('check_api.py')
     finally:
         if server is not None and server.poll() is None:
             server.terminate()
@@ -110,7 +110,7 @@ def main(choice, *arguments):
     elif choice == 'test':
         api_test()
     elif choice == 'stream':
-        run_script('plate_stream_client.py', *arguments)
+        run_script('stream_client.py', *arguments)
     else:
         raise SystemExit(f'모르는 작업이에요: {choice} (api / test / lpr / train / yolo26 / onnx / stream 중 하나)')
     print('\n완료!')
@@ -122,7 +122,7 @@ if __name__ == '__main__':
     if VENV_PYTHON.is_file() and current_python != os.path.normcase(VENV_PYTHON):
         print('.venv 파이썬으로 다시 실행해요:', VENV_PYTHON, flush=True)
         raise SystemExit(subprocess.call(
-            [VENV_PYTHON, '-B', '-m', 'Service.plate_commands', *sys.argv[1:]], cwd=ROOT,
+            [VENV_PYTHON, '-B', '-m', 'tools.plate.commands', *sys.argv[1:]], cwd=ROOT,
         ))
 
     if len(sys.argv) > 1:
@@ -135,7 +135,7 @@ if __name__ == '__main__':
         print('  --- 아래는 다시 학습할 때만 (현승, torch 필요) ---')
         print('  4. train  시연 영상으로 YOLO 추가 학습                 약 10분')
         print('  5. yolo26 최신 YOLO26으로 번호판 탐지 학습 + 영상 학습  약 30~40분')
-        print('  6. onnx   학습한 모델을 ONNX로 변환 (팀원 공유용)       약 1분')
+        print('  6. onnx   학습한 YOLO를 ONNX로 변환 (팀원 공유용)       약 1분')
         print('  7. stream 실행 중인 서버에서 차량별 번호판 결과 보기')
         pick = input('번호 입력: ').strip()
         choices = {'1': 'api', '2': 'test', '3': 'lpr', '4': 'train', '5': 'yolo26', '6': 'onnx', '7': 'stream'}

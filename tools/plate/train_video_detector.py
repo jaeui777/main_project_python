@@ -4,7 +4,7 @@
 # - 정답 박스: plate_training_labels.csv (합성할 때 번호판을 붙인 정확한 위치, car1 = 첫 번째 차, car2 = 다음 차)
 # - 탐지할 때처럼 640 조각으로 잘라서 학습 (작은 번호판도 크게 보이게)
 # - 5프레임마다 1장은 검증용으로 빼서 학습에 안 씀
-# 실행: python -m Service.plate_train_video_detector → 다음에 python -m Service.plate_export_onnx
+# 실행: python -m tools.plate.train_video_detector → 다음에 python -m tools.plate.export_onnx
 import json
 import os
 import random
@@ -19,11 +19,9 @@ import torch
 from ultralytics import YOLO
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Service.plate_paths import (  # noqa: E402
-    BASE,
-    BUNDLED_TRAIN_BASE,
     PLATE_TRAINING_LABELS,
     PLATE_TRAINING_VIDEO,
     TRAIN_BASE,
@@ -44,11 +42,10 @@ random.seed(0)
 def training_weights():
     checked = []
     for source_run, target_run in (('plate_yolo26', 'plate_video_ft26'), ('plate_baseline', 'plate_video_ft')):
-        for root in dict.fromkeys((TRAIN_BASE, BUNDLED_TRAIN_BASE, BASE)):
-            path = os.path.join(root, 'results', '현승', source_run, 'weights', 'best.pt')
-            if os.path.isfile(path):
-                return path, target_run
-            checked.append(path)
+        path = os.path.join(TRAIN_BASE, 'results', '현승', source_run, 'weights', 'best.pt')
+        if os.path.isfile(path):
+            return path, target_run
+        checked.append(path)
     locations = '\n'.join(checked)
     raise SystemExit(f'영상 추가 학습에 쓸 번호판 가중치가 없어요. 확인한 경로:\n{locations}')
 
@@ -172,4 +169,4 @@ if __name__ == '__main__':
         exist_ok=True,
     )
     print('\n새 가중치:', os.path.join(SAVE_DIR, run_name, 'weights', 'best.pt'))
-    print('다음: python -m Service.plate_export_onnx (새 가중치를 ONNX로 바꿔서 팀원에게 공유)')
+    print('다음: python -m tools.plate.export_onnx (새 가중치를 ONNX로 바꿔서 팀원에게 공유)')

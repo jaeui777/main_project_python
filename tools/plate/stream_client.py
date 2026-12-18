@@ -10,7 +10,7 @@ from pathlib import Path
 import requests
 
 if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from Service.plate_paths import ENTRY_VIDEO  # noqa: E402
 from Service.server_config import PLATE_BASE_URL  # noqa: E402
