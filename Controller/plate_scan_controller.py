@@ -16,7 +16,7 @@ router = APIRouter(prefix='/vehicle-match', tags=['번호판 주차 매칭'])
 def scan_plates(
     session_id: str,
     file: Annotated[UploadFile, File(description='번호판 스캔 영상')],
-    step: Annotated[int, Query(ge=1, description='분석할 프레임 간격')] = 1,
+    step: Annotated[int, Query(ge=1, description='분석할 프레임 간격')] = plate_service.DEFAULT_STEP,
 ) -> plate_scan_service.PlateScanReport:
     return _scan(session_id, file, step)
 
@@ -28,7 +28,7 @@ def scan_plates(
 def scan_plates_stream(
     session_id: str,
     file: Annotated[UploadFile, File(description='번호판 스캔 영상')],
-    step: Annotated[int, Query(ge=1, description='분석할 프레임 간격')] = 1,
+    step: Annotated[int, Query(ge=1, description='분석할 프레임 간격')] = plate_service.DEFAULT_STEP,
 ) -> VehicleMatchStream:
     return VehicleMatchStream('scan', session_id, partial(_scan, session_id, file, step))
 

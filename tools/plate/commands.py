@@ -135,7 +135,7 @@ if __name__ == '__main__':
         print('  --- 아래는 다시 학습할 때만 (현승, torch 필요) ---')
         print('  4. train  시연 영상으로 YOLO 추가 학습                 약 10분')
         print('  5. yolo26 최신 YOLO26으로 번호판 탐지 학습 + 영상 학습  약 30~40분')
-        print('  6. onnx   학습한 모델을 ONNX로 변환 (팀원 공유용)       약 1분')
+        print('  6. onnx   학습한 YOLO를 ONNX로 변환 (팀원 공유용)       약 1분')
         print('  7. stream 실행 중인 서버에서 차량별 번호판 결과 보기')
         pick = input('번호 입력: ').strip()
         choices = {'1': 'api', '2': 'test', '3': 'lpr', '4': 'train', '5': 'yolo26', '6': 'onnx', '7': 'stream'}
