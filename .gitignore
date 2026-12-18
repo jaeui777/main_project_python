@@ -30,3 +30,5 @@ runs/
 !/assets/plate/entry_camera.mp4
 !/assets/plate/exit_camera.mp4
 !/assets/plate/plate_training_demo.mp4
+
+*.data
