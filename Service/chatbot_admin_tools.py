@@ -348,6 +348,71 @@ def seat_locations(config: RunnableConfig, branch_id: int) -> dict:
     return locations
 
 
+MAX_PERIOD_DAYS = 92      # 기간 조회 최대 일수 (결제는 하루씩 조회하므로 너무 길면 느려진다)
+RECORD_API_DAYS = 31      # Spring /get_recordAll 이 한 번에 허용하는 최대 일수
+MAX_TABLE_RECORDS = 200   # 채팅 표에 표시할 최대 기록 수
+
+
+def parse_month(text: str) -> tuple[date, date] | None:
+    """11월, 2026년 11월, 2026-11, 이번 달, 지난달 → (1일, 말일). 월 표현이 아니면 None"""
+    value = re.sub(r'\s+', '', text or '')
+    today = today_kst()
+    if value in ('이번달', '이달', '당월'):
+        year, month = today.year, today.month
+    elif value in ('지난달', '저번달', '전월'):
+        last = today.replace(day=1) - timedelta(days=1)
+        year, month = last.year, last.month
+    else:
+        match = re.fullmatch(r'(?:(\d{4})년|(작년|올해))?(\d{1,2})월(?:달)?', value) or re.fullmatch(r'(\d{4})()[-./](\d{1,2})', value)
+        if not match:
+            return None
+        month = int(match.group(3))
+        if not 1 <= month <= 12:
+            raise ToolFailure(f"'{text}' 은(는) 존재하지 않는 달입니다.")
+        if match.group(1):
+            year = int(match.group(1))
+        elif match.group(2):
+            year = today.year - (match.group(2) == '작년')
+        else:  # 연도 없이 아직 오지 않은 달을 말하면 작년으로 본다
+            year = today.year - (month > today.month)
+    start = date(year, month, 1)
+    next_month = (start + timedelta(days=31)).replace(day=1)
+    return start, next_month - timedelta(days=1)
+
+
+def parse_period(start_text: str, end_text: str = '') -> tuple[date, date]:
+    """시작·종료 표현 → (시작일, 종료일). 종료가 비면 시작 표현의 하루 또는 한 달 전체. 미래는 오늘까지로 자른다."""
+    first = parse_month(start_text) or (parse_date(start_text),) * 2
+    last = (parse_month(end_text) or (parse_date(end_text),) * 2) if (end_text or '').strip() else first
+    start, end = first[0], min(last[1], today_kst())
+    if start > today_kst():
+        raise ToolFailure('아직 오지 않은 기간은 조회할 수 없습니다.')
+    if start > end:
+        raise ToolFailure('조회 시작일이 종료일보다 늦습니다.')
+    if (end - start).days >= MAX_PERIOD_DAYS:
+        raise ToolFailure(f'한 번에 최대 {MAX_PERIOD_DAYS}일까지 조회할 수 있습니다. 기간을 나누어 요청해 주세요.')
+    return start, end
+
+
+def fetch_records(config: RunnableConfig, start: date, end: date) -> list[dict]:
+    """담당 지점의 주차 기록 (입차 시각 기준, 빠른 순). Spring 제한에 맞춰 31일씩 나누어 조회한다."""
+    records = []
+    while start <= end:
+        until = min(start + timedelta(days=RECORD_API_DAYS - 1), end)
+        records += spring_get(config, '/get_recordAll', {'from': start.isoformat(), 'to': until.isoformat()}) or []
+        start = until + timedelta(days=1)
+    return sorted(records, key=lambda r: r.get('entryTime') or '')
+
+
+def record_row(record: dict, locations: dict) -> list[str]:
+    """표 한 줄: 입차, 출차, 위치, 상태, 정산, 요금"""
+    return [fmt_dt(record.get('entryTime')), fmt_dt(record.get('exitTime')),
+            locations.get(record.get('seatId'), '미확인' if record.get('seatId') else '-'),
+            RECORD_STATUS_LABEL.get(record.get('status'), record.get('status')),
+            PAYMENT_STATE_LABEL.get(record.get('paymentState'), record.get('paymentState')),
+            won(record['feeAmount']) if record.get('feeAmount') is not None else '-']
+
+
 def mask_phone(phone: str | None) -> str:
     digits = re.sub(r'\D', '', phone or '')
     return f'{digits[:3]}-****-{digits[-4:]}' if len(digits) >= 8 else '-'
@@ -491,32 +556,96 @@ def get_vehicle_records(plate_number: str, start_date: str = '', end_date: str =
     """특정 차량 번호의 입출차(주차) 기록을 조회할 때 사용합니다. 기본 기간은 이번 주 월요일 ~ 오늘입니다.
     예) '123가4567 차량의 이번 주 입출차 기록', '12가3456 이번 주에 언제 방문했어?'.
     plate_number: 차량 번호(띄어쓰기는 자동 무시, 예: '12가3456').
-    start_date, end_date: 기간을 직접 말한 경우만 '오늘', '어제', '12월 15일', '2026-12-15' 형식으로 전달. 이번 주면 빈 문자열."""
+    start_date, end_date: 기간을 직접 말한 경우만 '11월', '지난달', '어제', '12월 15일', '2026-12-15' 형식으로 전달. 이번 주면 둘 다 빈 문자열.
+    한 달 또는 하루만이면 end_date 는 빈 문자열, '12월 1일부터 지금까지'면 end_date 는 '오늘'."""
     def work():
         plate = check_plate(plate_number)
         me = my_context(config)
         today = today_kst()
-        start = parse_date(start_date) if start_date else week_start(today)
-        end = parse_date(end_date) if end_date else today
-        if start > end:
-            raise ToolFailure('조회 시작일이 종료일보다 늦습니다.')
-        records = spring_get(config, '/get_recordAll', {'from': start.isoformat(), 'to': end.isoformat()}) or []
+        start, end = parse_period(start_date or week_start(today).isoformat(),
+                                  end_date or ('' if start_date else today.isoformat()))
+        records = fetch_records(config, start, end)
         mine = [r for r in records if normalize_plate(r.get('plateNumber')) == plate]
         period = f'{date_label(start)} ~ {date_label(end)}'
         if not mine:
             return (f"{plate} 차량의 {me['branch']['name']} 입출차 기록이 {period} 기간에 없습니다. "
                     '(입차 시각 기준, 담당 지점 기록만 조회됩니다)')
         locations = seat_locations(config, me['branch']['branchId']) if any(r.get('seatId') for r in mine) else {}
-        rows = []
-        for r in sorted(mine, key=lambda r: r.get('entryTime') or ''):
-            rows.append([fmt_dt(r.get('entryTime')), fmt_dt(r.get('exitTime')),
-                         locations.get(r.get('seatId'), '미확인' if r.get('seatId') else '-'),
-                         RECORD_STATUS_LABEL.get(r.get('status'), r.get('status')),
-                         PAYMENT_STATE_LABEL.get(r.get('paymentState'), r.get('paymentState')),
-                         won(r['feeAmount']) if r.get('feeAmount') is not None else '-'])
+        rows = [record_row(r, locations) for r in mine]
         add_table(config, f'{plate} 입출차 기록 ({period})', ['입차', '출차', '위치', '상태', '정산', '요금'], rows)
         lines = [f'입차 {r[0]} / 출차 {r[1]} / 위치 {r[2]} / 상태 {r[3]} / 정산 {r[4]} / 요금 {r[5]}' for r in rows]
         return f"{plate} 차량 {me['branch']['name']} 기록 {len(rows)}건 ({period}, 입차 시각 기준)\n" + '\n'.join(lines)
+    return _run(work)
+
+
+@tool
+def get_period_report(start_date: str, end_date: str = '', config: RunnableConfig = None) -> str:
+    """특정 달이나 기간의 운영 현황(입차·출차 수, 매출, 평균 주차 시간, 붐비는 시간대, 날짜별 내역)을 조회할 때 사용합니다.
+    예) '11월 데이터 보여줘', '지난달 매출', '11월 1일부터 15일까지 현황', '10월부터 11월까지 비교'.
+    start_date: '11월', '2026년 11월', '지난달', '이번 달', '11월 1일', '2026-11-01' 처럼 말한 표현 그대로.
+    end_date: 기간의 끝('11월 15일', '11월' 등). 한 달 또는 하루만 조회하면 빈 문자열. 한 번에 최대 92일.
+    '이번 주'와 '지난주' 비교는 get_weekly_report 를 사용합니다."""
+    def work():
+        start, end = parse_period(start_date, end_date)
+        me = my_context(config)
+        records = fetch_records(config, start, end)
+        days = {}
+        day = start
+        while day <= end:
+            done = [p for p in spring_get(config, '/get_paymentAll', {'date': day.isoformat()}) or [] if p.get('status') == 'DONE']
+            days[day.isoformat()] = {'entries': 0, 'paid': len(done), 'amount': sum(int(p.get('amount') or 0) for p in done)}
+            day += timedelta(days=1)
+        hours, minutes = {}, []
+        for r in records:
+            entry = datetime.fromisoformat(r['entryTime'])
+            days[entry.date().isoformat()]['entries'] += 1
+            hours[entry.hour] = hours.get(entry.hour, 0) + 1
+            if r.get('exitTime'):
+                minutes.append((datetime.fromisoformat(r['exitTime']) - entry).total_seconds() / 60)
+        period = f'{date_label(start)} ~ {date_label(end)}'
+        paid, amount = sum(d['paid'] for d in days.values()), sum(d['amount'] for d in days.values())
+        if not records and not paid:
+            return f"{me['branch']['name']} {period} 기간에는 주차 기록과 결제 완료 내역이 없습니다."
+        peak = min(hours, key=lambda h: (-hours[h], h)) if hours else None
+        unpaid = sum(1 for r in records if r.get('exitTime') and r.get('feeAmount') is not None and r.get('paymentState') == 'UNPAID')
+        rows = [['입차', f'{len(records):,}건'],
+                ['그중 출차 완료', f'{len(minutes):,}건'],
+                ['결제 완료 금액', won(amount)],
+                ['결제 완료 건수', f'{paid:,}건'],
+                ['가장 붐빈 입차 시간대', f'{peak}시대 ({hours[peak]}건)' if hours else '기록 없음'],
+                ['평균 주차 시간', f'{round(sum(minutes) / len(minutes))}분' if minutes else '출차 기록 없음'],
+                ['미정산 출차', f'{unpaid:,}건'],
+                ['확인 필요', f"{sum(1 for r in records if r.get('status') == 'NEEDS_CHECK'):,}건"]]
+        add_table(config, f"{me['branch']['name']} 운영 현황 ({period})", ['항목', '값'], rows)
+        daily = [[date_label(date.fromisoformat(key)), f"{d['entries']}건", f"{d['paid']}건", won(d['amount'])]
+                 for key, d in days.items() if d['entries'] or d['paid']]
+        add_table(config, '날짜별 내역 (기록이 있는 날)', ['날짜', '입차', '결제 완료', '결제 금액'], daily)
+        return '\n'.join([f"{me['branch']['name']} {period} (주차 기록은 입차 시각, 결제는 결제 요청 생성일 기준)"]
+                         + [f'{r[0]}: {r[1]}' for r in rows]
+                         + ['날짜별:'] + [f'{r[0]} 입차 {r[1]}, 결제 {r[2]} {r[3]}' for r in daily])
+    return _run(work)
+
+
+@tool
+def get_parking_records(start_date: str, end_date: str = '', config: RunnableConfig = None) -> str:
+    """특정 달이나 기간의 전체 차량 입출차 기록 '목록'을 보여줄 때 사용합니다. 차량 번호를 몰라도 됩니다.
+    예) '11월 입출차 기록 다 보여줘', '11월 20일 들어온 차량 목록'. 차량 하나만 찾으면 get_vehicle_records 를 사용합니다.
+    start_date, end_date: get_period_report 와 같은 형식. 한 달 또는 하루만이면 end_date 는 빈 문자열."""
+    def work():
+        start, end = parse_period(start_date, end_date)
+        me = my_context(config)
+        records = fetch_records(config, start, end)
+        period = f'{date_label(start)} ~ {date_label(end)}'
+        if not records:
+            return f"{me['branch']['name']} {period} 기간에 입출차 기록이 없습니다. (입차 시각 기준)"
+        shown = records[:MAX_TABLE_RECORDS]
+        locations = seat_locations(config, me['branch']['branchId']) if any(r.get('seatId') for r in shown) else {}
+        limit = f', 처음 {len(shown)}건만 표시' if len(shown) < len(records) else ''
+        add_table(config, f"{me['branch']['name']} 입출차 기록 ({period}, 전체 {len(records)}건{limit})",
+                  ['차량 번호', '입차', '출차', '위치', '상태', '정산', '요금'],
+                  [[r.get('plateNumber') or '-', *record_row(r, locations)] for r in shown])
+        return (f"{me['branch']['name']} {period} 입출차 기록 전체 {len(records)}건 중 {len(shown)}건을 화면 표에 표시했습니다."
+                + (' 나머지는 기간을 나누어 요청하면 볼 수 있다고 안내하세요.' if limit else ''))
     return _run(work)
 
 
@@ -790,5 +919,6 @@ def move_page(page_name: str, config: RunnableConfig = None) -> str:
 
 
 ADMIN_TOOLS = [get_branch_info, get_weekly_report, get_remaining_seats, get_vehicle_records, get_daily_payment_total,
+               get_period_report, get_parking_records,
                create_zone, update_member_grade, update_branch_hours, deactivate_zone,
                delete_chat_history, delete_registered_vehicle, move_page]
