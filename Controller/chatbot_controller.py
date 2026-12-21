@@ -5,7 +5,7 @@
     app.include_router(chatbot_router)      # create_app() 안, 다른 include_router 옆
 """
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Header, HTTPException
 router = APIRouter(prefix="/chatbot", tags=["챗봇 - 관리자 자동화 / 사용자 답변"])
 from Service.chatbot_service import (
     ingest_doc, search_chunks,
@@ -33,8 +33,18 @@ async def search( body: dict ) :
 
 # POST /chatbot/user   body: {"contents": "질문"}
 @router.post("/user")
-async def user( body: dict ) :
-    return user_chat( body['contents'] )
+def user(body: dict, authorization: str | None = Header(None),
+         x_chatbot_key: str | None = Header(None)):
+    contents = str(body.get("contents") or "").strip()
+    vehicle_id = body.get("vehicleId")
+    if not contents or len(contents) > 1000:
+        raise HTTPException(400, "질문은 1~1000자로 입력해 주세요.")
+    if vehicle_id is not None and (type(vehicle_id) is not int or vehicle_id <= 0):
+        raise HTTPException(400, "차량 ID를 확인해 주세요.")
+    # 기존 공개 규정 질문은 허용하고, 차량 조회용 인증 정보는 Spring에서만 받는다.
+    if authorization or vehicle_id is not None:
+        check_internal_key(x_chatbot_key)
+    return user_chat(contents, token=bearer_token(authorization), vehicle_id=vehicle_id)
 
 
 # ---------------- 관리자 : CRUD 업무 자동화 ----------------
@@ -44,7 +54,6 @@ async def user( body: dict ) :
 #   - Authorization      : 관리자 JWT. 도구가 Spring 기존 API 를 같은 권한으로 호출할 때만 사용
 #   (동기 함수로 두어 FastAPI 가 스레드에서 실행 → Gemini 응답을 기다리는 동안 다른 요청을 막지 않음)
 import base64, binascii, hmac, os
-from fastapi import Header, HTTPException
 from Service.chatbot_service import admin_note
 
 def check_internal_key( key ) :

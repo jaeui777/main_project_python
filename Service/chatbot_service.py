@@ -133,7 +133,13 @@ user_prompt = ChatPromptTemplate.from_messages([
 ])
 user_chain = user_prompt | LLM | StrOutputParser()
 
-def user_chat( contents ):
+from Service import chatbot_user_tools
+
+def user_chat(contents, *, token=None, vehicle_id=None):
+    # 회원은 실시간 빈자리 조회와 공개 규정 검색만 사용한다.
+    if chatbot_user_tools.wants_parking(contents):
+        answer, spots = chatbot_user_tools.recommend_parking(contents, token, vehicle_id)
+        return {"질문": contents, "답변": answer, "참고문서": [], "recommendations": spots}
     results = search_chunks(contents, admin=False)  # 일반 사용자에게 공개된 규정만 검색
     content_text = "" # 2.여러개 청크 들을 한문장(하나의 프롬프트) 으로 만들기
     for r in results :
