@@ -33,18 +33,11 @@ async def search( body: dict ) :
 
 # POST /chatbot/user   body: {"contents": "질문"}
 @router.post("/user")
-def user(body: dict, authorization: str | None = Header(None),
-         x_chatbot_key: str | None = Header(None)):
+def user(body: dict):
     contents = str(body.get("contents") or "").strip()
-    vehicle_id = body.get("vehicleId")
     if not contents or len(contents) > 1000:
         raise HTTPException(400, "질문은 1~1000자로 입력해 주세요.")
-    if vehicle_id is not None and (type(vehicle_id) is not int or vehicle_id <= 0):
-        raise HTTPException(400, "차량 ID를 확인해 주세요.")
-    # 기존 공개 규정 질문은 허용하고, 차량 조회용 인증 정보는 Spring에서만 받는다.
-    if authorization or vehicle_id is not None:
-        check_internal_key(x_chatbot_key)
-    return user_chat(contents, token=bearer_token(authorization), vehicle_id=vehicle_id)
+    return user_chat(contents)
 
 
 # ---------------- 관리자 : CRUD 업무 자동화 ----------------
