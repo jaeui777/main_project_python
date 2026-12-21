@@ -1,7 +1,7 @@
 # ~~ 번호판 탐지·OCR·영상 추적을 맡고, 극단 비율 사진을 보정하며 영상을 기본적으로 끝까지 분석한다.
 # 번호판 인식 - 배포용 경량 버전 (torch 없이 onnxruntime + opencv + numpy 만 사용)
-# 예전 torch 버전(plate_model.py, 12/10 삭제)과 기능·규칙이 같음: 사진 / 여러 장 / 영상 → 번호판
-# 배포용 파일 3개는 python -B -m tools.plate.commands onnx 명령으로 만든다.
+# 사진 / 여러 장 / 영상 → 번호판 (탐지 YOLO26, 글자 읽기 PaddleOCR 전이학습 모델)
+# 배포용 파일 3개는 model/plate에 둔다. 글자 읽기는 PaddleOCR 전이학습 모델(tools.plate.export_paddle_onnx)
 import json
 import os
 import re
@@ -20,6 +20,7 @@ TILE = 640              # 조각 크기
 CONF = 0.4              # 이 점수 이상만 번호판
 START_FRAMES = 3        # 연속으로 이만큼 잡혀야 그 차로 고정
 LOST_FRAMES = 15        # 이만큼 안 보이면 차가 나간 것
+DEFAULT_STEP = 2        # 영상은 2프레임마다 1장만 분석 (정확도 그대로, 처리 시간 절반 → 실시간보다 빠름)
 MAX_W = 1920            # 이보다 큰 사진·영상은 줄여서 처리
 TILE_MIN_W = 1280       # 이보다 좁은 화면(단속카메라 960)은 조각 없이 통째로 (번호판이 커서 충분, CPU에서 5배 빠름)
 MAX_JUMP = 0.5          # 같은 차로 볼 최대 이동 거리 (번호판 폭의 몇 배): 실제로는 한 프레임에 번호판 폭의 5% 정도 움직임
@@ -109,6 +110,8 @@ class PlateRecognizerOnnx:
             info = json.load(f)
         self.chars, self.ignore = info['chars'], info['ignore']
         self.img_h, self.img_w = info['img_h'], info['img_w']
+        if info.get('engine') != 'paddle':
+            raise FileNotFoundError(f'{CHARS_JSON}가 예전 EasyOCR 모델용이에요. 새 plate_model.zip을 받아 model/plate에 풀어 주세요.')
         print('ONNX 번호판 모델 준비 완료 (장치:', self.device + ')', flush=True)
 
     # ---------- 탐지 ----------
@@ -164,15 +167,15 @@ class PlateRecognizerOnnx:
         return sorted(dets, key=lambda d: (d[0][2] - d[0][0]) * (d[0][3] - d[0][1]), reverse=True)
 
     # ---------- 글자 읽기 ----------
-    def _ocr_input(self, gray):
-        """OCR 학습 때와 같은 전처리를 numpy로"""
+    def _paddle_input(self, bgr):
+        """PaddleOCR 학습 때와 같은 전처리: 컬러(BGR) 그대로 높이 48, 비율 유지, 오른쪽을 0으로 채움"""
         H, W = self.img_h, self.img_w
-        img = cv2.resize(gray, (max(1, int(gray.shape[1] * H / gray.shape[0])), H))
-        if img.shape[1] > W:
-            img = cv2.resize(img, (W, H))
-        pad = np.repeat(img[:, -1:], W - img.shape[1], axis=1)
-        img = np.hstack([img, pad]).astype(np.float32) / 255.0
-        return ((img - 0.5) / 0.5)[None, None].astype(np.float32)     # (1, 1, 64, 256)
+        w = min(W, max(1, int(np.ceil(H * bgr.shape[1] / bgr.shape[0]))))
+        img = cv2.resize(bgr, (w, H)).astype(np.float32) / 255.0
+        img = ((img - 0.5) / 0.5).transpose(2, 0, 1)
+        pad = np.zeros((3, H, W), np.float32)
+        pad[:, :, :w] = img
+        return pad[None]                                                 # (1, 3, 48, 320)
 
     def read_plate(self, img, box):
         x1, y1, x2, y2 = map(int, box)
@@ -180,8 +183,7 @@ class PlateRecognizerOnnx:
         crop = img[max(0, y1 - my):y2 + my, max(0, x1 - mx):x2 + mx]
         if crop.size == 0:
             return '', False
-        gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-        logits = self.ocr.run(None, {self.ocr_in: self._ocr_input(gray)})[0]   # (1, 글자칸, 글자수)
+        logits = self.ocr.run(None, {self.ocr_in: self._paddle_input(crop)})[0]   # (1, 글자칸, 글자수)
         logits[:, :, self.ignore] = -1e9                                      # 번호판에 안 나오는 글자 막기
         seq = logits.argmax(2)[0]
         text, prev = '', -1
@@ -217,7 +219,7 @@ class PlateRecognizerOnnx:
             return {'번호판': None, '상태': 'NOT_FOUND', '표수': 0, '읽은장수': 0, '후보': []}
         return self.vote(reads)
 
-    def recognize_video(self, path, step=1, max_cars=None):
+    def recognize_video(self, path, step=DEFAULT_STEP, max_cars=None):
         """영상 전체의 차량별 추적 및 최종 투표 결과를 반환한다."""
         cap = open_video(path)
         try:
@@ -231,7 +233,7 @@ class PlateRecognizerOnnx:
         finally:
             cap.release()
 
-    def iter_video_results(self, path, step=1, max_cars=None):
+    def iter_video_results(self, path, step=DEFAULT_STEP, max_cars=None):
         """차량마다 확정 시점 또는 추적 종료 시점의 결과를 한 건씩 전달한다."""
         if max_cars is not None and max_cars <= 0:
             return
@@ -241,7 +243,7 @@ class PlateRecognizerOnnx:
         finally:
             cap.release()
 
-    def iter_capture_results(self, cap, step=1, max_cars=None, *, checkpoint=None):
+    def iter_capture_results(self, cap, step=DEFAULT_STEP, max_cars=None, *, checkpoint=None):
         """호출자가 연 영상에서 차량별 결과를 보내고, 영상 닫기는 호출자에게 맡긴다."""
         yield from self._scan_capture(cap, step, max_cars, emit_early=True, checkpoint=checkpoint)
 

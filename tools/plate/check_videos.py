@@ -27,7 +27,7 @@ def main():
     passed = True
     for path, answer in TESTS.items():
         started = time.monotonic()
-        result = model.recognize_video(str(path))
+        result = model.recognize_video(str(path))   # 서버와 같은 기본 간격(DEFAULT_STEP)
         cars = result['차량목록']
         matches = [car['번호판'] for car in cars] == answer
         passed &= matches
