@@ -134,6 +134,8 @@ def search_rag( contents:str ) :
 #   - get_remaining_seats  : [READ]   실시간 잔여 주차면 (지점/층/구역)
 #   - get_vehicle_records  : [READ]   차량 번호로 이번 주 입출차 기록
 #   - get_daily_payment_total : [READ] 특정 날짜 총결제 금액
+#   - get_period_report    : [READ]   특정 달·기간 운영 현황 (예: 11월)
+#   - get_parking_records  : [READ]   특정 달·기간 전체 입출차 기록 목록
 #   - create_zone          : [CREATE] 주차 구역 생성 (첨부 사진의 주차면 인식)
 #   - update_member_grade  : [UPDATE] 회원 등급 변경
 #   - update_branch_hours  : [UPDATE] 지점 운영 시간 변경
@@ -165,7 +167,9 @@ ADMIN_SYSTEM_PROMPT = """주차장 '차곡' 관리자 업무를 돕는 AI에이�
 6. 도구가 '[실패]' 를 돌려주면 실패 이유를 그대로 안내하고 성공했다고 말하지 않습니다.
 7. 관리자는 자신이 담당하는 지점의 데이터만 다룰 수 있습니다. 다른 지점·지점 생성/삭제·관리자 계정 변경·비밀번호 같은 요청은 지원하지 않는다고 안내합니다.
 8. 페이지 이동 요청이면 move_page 를 사용합니다. 조회 결과 표는 채팅 화면에 자동으로 함께 표시되므로 답변에서는 표를 다시 그리지 말고 핵심만 3~6줄로 요약합니다.
-9. 금액은 '12,000원' 처럼 천 단위 구분 기호와 원 단위로, 날짜와 시간은 한국 시간 기준으로 답합니다. 답변은 한국어로 간결하게 작성합니다."""
+9. 금액은 '12,000원' 처럼 천 단위 구분 기호와 원 단위로, 날짜와 시간은 한국 시간 기준으로 답합니다. 답변은 한국어로 간결하게 작성합니다.
+10. 이번 주가 아닌 지난 달·기간의 데이터도 조회할 수 있습니다. '11월 데이터'처럼 달이나 기간을 말하면 get_period_report 를,
+   입출차 목록을 원하면 get_parking_records 를 사용합니다. 이전 대화에서 조회할 수 없다고 답했더라도 도구로 다시 조회합니다."""
 
 def agent_node( state ) :
     now = chatbot_admin_tools.now_kst()
