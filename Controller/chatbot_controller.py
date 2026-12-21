@@ -31,13 +31,28 @@ async def search( body: dict ) :
 
 # ---------------- 사용자 : 답변만 ----------------
 
-# POST /chatbot/user   body: {"contents": "질문"}
+# POST /chatbot/user   body: {"contents": "질문", "history": [{"role": "user"|"assistant", "content": "..."}] (선택),
+#                            "parking": [{"지점": "판교점", "상태": "운영 중", "이용가능빈자리": 12, "층별": [...]}] (선택)}
 @router.post("/user")
 def user(body: dict):
     contents = str(body.get("contents") or "").strip()
     if not contents or len(contents) > 1000:
         raise HTTPException(400, "질문은 1~1000자로 입력해 주세요.")
-    return user_chat(contents)
+    history = body.get("history") or []
+    if not isinstance(history, list) or len(history) > 6 or any(
+            not isinstance(item, dict) or item.get("role") not in ("user", "assistant")
+            or not isinstance(item.get("content"), str) or len(item["content"]) > 4000
+            for item in history):
+        raise HTTPException(400, "이전 대화 형식이 올바르지 않습니다.")
+    # parking : Spring 이 질문할 때마다 집계한 지점·층·구역별 실시간 주차면 현황 (회원 정보 없음)
+    parking = body.get("parking") or []
+    if not isinstance(parking, list) or len(parking) > 100 or any(
+            not isinstance(item, dict) or not isinstance(item.get("지점"), str) for item in parking):
+        raise HTTPException(400, "주차 현황 형식이 올바르지 않습니다.")
+    try:
+        return user_chat(contents, history, parking)
+    except Exception as error: # Gemini 호출 실패 등 — 원인 종류만 알려주고 성공처럼 응답하지 않는다.
+        raise HTTPException(status_code=500, detail=f"챗봇 처리 중 오류가 발생했습니다 ({type(error).__name__}).")
 
 
 # ---------------- 관리자 : CRUD 업무 자동화 ----------------
