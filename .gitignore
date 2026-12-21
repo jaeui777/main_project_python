@@ -39,3 +39,6 @@ runs/
 
 # # DB 비밀번호와 주간 리포트 생성 모델 담은 파일
 # .env
+
+# 주간 리포트 평가 결과 (tools/report/eval_report.py)
+/tools/report/results/

@@ -17,6 +17,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -27,7 +28,7 @@ sys.path.insert(0, str(ROOT))  # Service 폴더를 import 할 수 있게
 sys.stdout.reconfigure(encoding="utf-8")  # 윈도우 콘솔에서 한글이 깨지지 않게
 
 from Service import report_service  # noqa: E402  (경로를 넣은 뒤에 import)
-from Service.report_rag_service import search_rules  # noqa: E402
+from Service.report_rag_service import get_embedding, search_rules  # noqa: E402
 from Service.report_service import WeeklyStats, choose_questions, create_report  # noqa: E402
 
 RESULT_DIR = Path(__file__).resolve().parent / "results"
@@ -94,7 +95,11 @@ CHECKS = {
     "sentence_count": "문장 수 5~7 아님",
     "paragraph_count": "문단 2개 아님",
     "format_marks": "목록·굵은 글씨·제목 사용",
+    "not_applicable_talk": "해당 없는 조치를 굳이 설명",
 }
+
+# "혼잡도 조치는 해당하지 않습니다"처럼 안 할 일을 설명하는 문장
+NOT_APPLICABLE = re.compile(r"해당하지 않|주어지지 않|생략합니다|필요가 없|수치는 없")
 
 
 def numbers_in(text):
@@ -161,6 +166,10 @@ def check(report, raw, rules):
     if marks:
         found["format_marks"] = ", ".join(marks)
 
+    talk = NOT_APPLICABLE.search(report)
+    if talk:
+        found["not_applicable_talk"] = re.search(r"[^.]{0,25}" + re.escape(talk.group()) + r"[^.]{0,10}", report).group().strip()
+
     return found
 
 
@@ -182,10 +191,15 @@ def use_llm(model, temperature):
 
 
 def run_once(name, raw):
-    try:
-        result = create_report(WeeklyStats.model_validate(raw))
-    except Exception as e:  # 한 번 실패해도 나머지는 계속 돌린다
-        return {"case": name, "error": f"{type(e).__name__}: {e}"}
+    for attempt in range(3):
+        try:
+            result = create_report(WeeklyStats.model_validate(raw))
+            break
+        except Exception as e:  # 한 번 실패해도 나머지는 계속 돌린다
+            if "429" in str(e) and attempt < 2:  # 무료 사용량(분당 요청 수) 초과: 잠시 쉬고 다시
+                time.sleep(30)
+                continue
+            return {"case": name, "error": f"{type(e).__name__}: {str(e)[:200]}"}
     if name == "empty":  # 기록 0건은 LLM 없이 정해진 문장이 나와야 한다
         ok = result["report"] == "이번 주 입출차 기록이 아직 없습니다." and not result["rules"]
         return {"case": name, "report": result["report"], "rules": result["rules"],
@@ -196,6 +210,7 @@ def run_once(name, raw):
 
 def evaluate(names, runs, workers):
     jobs = [(name, CASES[name][1]) for name in names for _ in range(1 if name == "empty" else runs)]
+    get_embedding(["준비"])  # 임베딩 모델을 미리 불러 둔다 (여러 스레드가 동시에 처음 불러오면 import 오류가 남)
     with ThreadPoolExecutor(max_workers=workers) as pool:
         return list(pool.map(lambda job: run_once(*job), jobs))
 
@@ -274,7 +289,7 @@ def main():
     parser = argparse.ArgumentParser(description="AI 주간 리포트 평가")
     parser.add_argument("--runs", type=int, default=10, help="시험 데이터 하나당 생성 횟수 (기본 10)")
     parser.add_argument("--cases", nargs="*", choices=list(CASES), help="돌릴 시험 데이터 (기본: 전부)")
-    parser.add_argument("--workers", type=int, default=4, help="동시에 보내는 요청 수 (기본 4)")
+    parser.add_argument("--workers", type=int, default=2, help="동시에 보내는 요청 수 (기본 2, 무료 사용량 초과 방지)")
     parser.add_argument("--temperature", type=float, help="LLM temperature (기본: 코드 설정 그대로)")
     parser.add_argument("--model", help="LLM 모델 이름 (기본: report_service.MODEL_NAME)")
     parser.add_argument("--search", action="store_true", help="검색 점수만 확인 (Gemini 호출 없음)")
