@@ -1,4 +1,16 @@
+"""사용자·관리자 챗봇과 운영지침 등록. 실행 예: python -m Service.chatbot_service "규정.pdf" --apply"""
+import argparse
+import logging
+import re
+import unicodedata
+from contextlib import closing
+from pathlib import Path
+
 # 0) 공통 모델
+MAX_TOKENS = 128
+# 등록 시 붙이는 표시와 검색 시 제외하는 기준을 한 곳에서 관리한다.
+ADMIN_PREFIX = "[관리자 전용]"
+ADMIN_ARTICLES = {96, 101, 102, 103, 104, 105}
 import onnxruntime as ort
 import numpy as np
 import os
@@ -12,7 +24,7 @@ splitter = RecursiveCharacterTextSplitter(chunk_size=150 , chunk_overlap=25, sep
 
 # 0-1) 토큰나이즈/임베딩/평균풀링
 def get_embedding( chunks ) :
-    encoded = tokenizer( chunks , padding=True , truncation=True , max_length=128, return_tensors='np' )
+    encoded = tokenizer( chunks , padding=True , truncation=True , max_length=MAX_TOKENS, return_tensors='np' )
     onnx_inputs = {   'input_ids' : encoded['input_ids'].astype( np.int64 ), 'attention_mask': encoded['attention_mask'].astype( np.int64 ) }
     embedding = session.run( None , onnx_inputs )[0]
     mask_expanded = np.expand_dims( onnx_inputs['attention_mask'] , axis = -1 ).astype( np.float32 )
@@ -52,21 +64,38 @@ LLM = ChatGoogleGenerativeAI(
 #      (예: 주차장 이용 안내, 요금 규정, FAQ 등)
 # =====================================================================
 
-# 1-1) 원문 -> 벡터 저장 서비스
-def ingest_doc( content ) : # 내부 문서
-    chunks = splitter.split_text( content ) # 1. 청킹
-    vectors = get_embedding( chunks ) # 2. 토큰나이즈/임베딩/평균풀링
-    conn = psycopg2.connect( **DB_CONFIG )  # 3. 벡터 DB 연동
-    register_vector( conn )
-    with conn.cursor() as cur :  # 4. SQL 작성
-        cur.executemany( "insert into rag_chunks(chunk_no,content,embedding)values( %s, %s, %s )",
-                        [ (i+1, chunks[i] , vectors[i]) for i in range( len(chunks ))] )
-    conn.commit() # SQL 실행 완료
-    conn.close()  # 5. 벡터 DB 연결 종료
-    return { "저장건수" : len(chunks) }
+def _insert_chunks(cur, contents, vectors):
+    # 텍스트와 PDF 모두 현재 마지막 청크 번호 다음부터 저장한다.
+    cur.execute("SELECT COALESCE(MAX(chunk_no), 0) FROM rag_chunks")
+    base = cur.fetchone()[0]
+    cur.executemany(
+        "INSERT INTO rag_chunks(chunk_no, content, embedding) VALUES (%s, %s, %s)",
+        [(base+i, content, v) for i, (content, v) in enumerate(zip(contents, vectors, strict=True), 1)],
+    )
+
+
+def _store_chunks(contents, vectors, *, replace_pdf=False):
+    # 두 등록 경로에서 같은 트랜잭션을 사용한다. 중간에 오류가 나면 전체를 롤백한다.
+    with closing(psycopg2.connect(**DB_CONFIG)) as conn, conn, conn.cursor() as cur:
+        register_vector(conn)
+        cur.execute("SET LOCAL lock_timeout = '5s'")
+        cur.execute("LOCK TABLE rag_chunks IN SHARE ROW EXCLUSIVE MODE")
+        if replace_pdf:
+            return _replace_pdf(cur, contents, vectors)
+        _insert_chunks(cur, contents, vectors)
+        return len(contents)
+
+
+# 1-1) /chatbot/ingest로 받은 일반 텍스트는 기존 문자 단위 분할을 유지한다.
+def ingest_doc(content):
+    chunks = splitter.split_text(content)
+    if not chunks:
+        return {"저장건수": 0}
+    return {"저장건수": _store_chunks(chunks, get_embedding(chunks))}
 
 # 1-2) 유사도 조회
 def search_chunks(contents, *, admin=False):
+    # 역할은 서버의 호출 경로에서 정한다. 사용자가 보낸 본문이나 모델이 결정하지 않는다.
     vector = get_embedding( [contents] )[0] # 질문은 하나라서 2차원리스트 전달하고 1개만 받는다.
     conn = psycopg2.connect( **DB_CONFIG )
     register_vector(conn)
@@ -75,9 +104,9 @@ def search_chunks(contents, *, admin=False):
         cur.execute(
             """ select chunk_no, content, 1 - ( embedding <=> %s )
              from rag_chunks
-             where (%s or not starts_with(content, '[관리자 전용]'))
+             where (%s or not starts_with(content, %s))
              order by embedding <=> %s limit 3
-            """, (vector, admin, vector) )
+            """, (vector, admin, ADMIN_PREFIX, vector) )
         rows = cur.fetchall()
     conn.close()
     return [ {  '청크번호':row[0], '원문':row[1],
@@ -105,7 +134,7 @@ user_prompt = ChatPromptTemplate.from_messages([
 user_chain = user_prompt | LLM | StrOutputParser()
 
 def user_chat( contents ):
-    results = search_chunks( contents ) # 1. 질문에 따른 유사도한 청크 찾기
+    results = search_chunks(contents, admin=False)  # 일반 사용자에게 공개된 규정만 검색
     content_text = "" # 2.여러개 청크 들을 한문장(하나의 프롬프트) 으로 만들기
     for r in results :
         content_text += f'-[청크 {r['청크번호']} 유사도:{r['유사도']} 원문:{r['원문']} ] \n'
@@ -120,7 +149,7 @@ def user_chat( contents ):
 # =====================================================================
 from langchain_core.tools import tool
 
-# 3-1) 도구 : 내부 문서 검색 (사용자 챗봇과 같은 자료 사용)
+# 3-1) 도구 : 내부 문서 검색 (관리자 전용 규정 포함)
 @tool
 def search_rag( contents:str ) :
     # ★ 참고 자료가 정해지면 아래 설명을 그 자료에 맞게 바꿔주세요.
@@ -296,3 +325,164 @@ def admin_history( thread_id: str) :
             elif text :
                 history.append( { '역할' : 'assistant' , '내용' : text })
     return {'총메세지수' : len(history) , '대화목록' : history}
+
+
+# 4) 통합 운영지침 PDF 등록 (개발자 실행용)
+PDF_DOC = "CG-OPS-2026-001"
+# 본문에서 인용하는 '제63조에 따라'는 새 조항으로 인식하지 않는다.
+PDF_TITLE = re.compile(r"^(제(\d+)조\s*\(|Q(\d+)\.|사례\s*(\d+)\.)")
+
+
+def _clean_pdf_text(text):
+    # 한글을 정규화하고, 셀 내부 줄바꿈과 연속된 공백을 정리한다.
+    return " ".join(unicodedata.normalize("NFC", text or "").split())
+
+
+def _pdf_blocks(path):
+    """이 문서의 단일 열 본문과 표를 화면의 위에서 아래 순으로 읽는다."""
+    # 서버에서 기존 문서를 검색할 때는 PDF 처리 라이브러리를 불러오지 않는다.
+    import pdfplumber
+
+    with pdfplumber.open(path) as pdf:
+        for page_no, page in enumerate(pdf.pages, 1):
+            tables = page.find_tables()
+            items = []
+            footer = False
+            for line in page.extract_text_lines(return_chars=False):
+                y = (line["top"] + line["bottom"]) / 2
+                text = _clean_pdf_text(line["text"])
+                # 모든 페이지의 문서 번호와 쪽수를 확인하고 바닥글은 버린다.
+                if PDF_DOC in text and text.endswith(f"Page {page_no} of {len(pdf.pages)}"):
+                    footer = True
+                    continue
+                # 표 안의 문장은 아래에서 열 이름과 함께 한 번만 읽는다.
+                if not any(t.bbox[1] <= y <= t.bbox[3] for t in tables):
+                    items.append((y, False, text))
+            if not footer:
+                raise ValueError(f"{page_no}쪽 문서 번호 또는 텍스트 추출을 확인하세요.")
+            for table in tables:
+                header, *rows = table.extract()
+                for row in rows:
+                    # 예: VIP 등급=골드 | 무료 주차 혜택=일 5시간 무료
+                    cells = [f"{_clean_pdf_text(k)}={_clean_pdf_text(v)}" for k, v in zip(header, row, strict=True)]
+                    items.append((table.bbox[1], True, " | ".join(cells)))
+            for _, table_row, text in sorted(items, key=lambda item: item[0]):
+                yield page_no, table_row, text
+
+
+def _pdf_sections(path):
+    # 페이지가 바뀌어도 제목을 유지한다. 제34조 요금표와 Q2 답변이 대표적인 예다.
+    title, start, body = "", 0, []
+    for page, table_row, text in _pdf_blocks(path):
+        if not table_row and (PDF_TITLE.match(text) or re.match(r"^제\d+장\s|^부록:", text)):
+            if title:
+                yield start, title, body
+            title = text if PDF_TITLE.match(text) else ""
+            start, body = page, []
+        elif title:
+            body.append((page, table_row, text))
+    if title:
+        yield start, title, body
+
+
+def _token_count(text):
+    # [CLS]와 [SEP]까지 포함한다. 임베딩 함수에서 잘리기 전에 검사한다.
+    return len(tokenizer(text, truncation=False, add_special_tokens=True)["input_ids"])
+
+
+def _pdf_chunks(path):
+    seen = [[], [], []]
+    for start, title, body in _pdf_sections(path):
+        article, faq, case = PDF_TITLE.match(title).groups()[1:]
+        for index, number in enumerate((article, faq, case)):
+            if number:
+                seen[index].append(int(number))
+        if not body:
+            raise ValueError(f"본문 누락: {title}")
+        # 장애 복구 매뉴얼과 직원용 규정은 일반 검색에서 제외한다.
+        private = int(article or 0) in ADMIN_ARTICLES
+        prefix = f"{ADMIN_PREFIX} " if private else ""
+        buf, last = "", start
+        for page, table_row, line in body:
+            # 표 한 행은 독립된 청크, 일반 문단은 제목과 합쳐 128토큰 이내로 묶는다.
+            if buf and (table_row or _token_count(f"{title}\n{buf} {line}") > MAX_TOKENS):
+                yield prefix, start, last, f"{title}\n{buf}"
+                buf = ""
+            if table_row:
+                yield prefix, start, page, f"{title}\n{line}"
+            else:
+                buf = (buf + " " + line).strip()
+            last = page
+        if buf:
+            yield prefix, start, last, f"{title}\n{buf}"
+    # 다른 판본이나 누락된 페이지가 섞이면 기존 등록본을 유지한다.
+    for numbers, count in zip(seen, (105, 55, 12)):
+        if numbers != list(range(1, count + 1)):
+            raise ValueError(f"조항, FAQ 또는 사례 번호 확인 필요: {numbers}")
+
+
+def _prepare_pdf(path):
+    records = []
+    for prefix, first, last, text in _pdf_chunks(path):
+        if _token_count(text) > MAX_TOKENS:
+            raise ValueError(f"긴 표 행 또는 문장을 검토하세요: {text[:50]}")
+        pages = str(first) if first == last else f"{first}-{last}"
+        # 출처는 답변에서 볼 수 있게 원문에만 붙인다. 유사도에는 본문만 사용한다.
+        records.append((f"{prefix}[{PDF_DOC} {pages}쪽]\n{text}", text))
+    return records
+
+
+def _embed_pdf(records):
+    # 한 번에 모든 청크를 추론하지 않고 8개씩 처리해 메모리 사용량을 줄인다.
+    texts = [text for _, text in records]
+    vectors = np.vstack([get_embedding(texts[i:i+8]) for i in range(0, len(texts), 8)])
+    if (vectors.shape != (len(records), 768) or not np.isfinite(vectors).all()
+            or np.any(np.linalg.norm(vectors, axis=1) == 0)):
+        raise ValueError("임베딩 차원 또는 값 오류")
+    return vectors
+
+
+def _replace_pdf(cur, expected, vectors):
+    source = "starts_with(content, %s) OR starts_with(content, %s)"
+    tags = (f"[{PDF_DOC} ", f"{ADMIN_PREFIX} [{PDF_DOC} ")
+    cur.execute(f"SELECT content FROM rag_chunks WHERE {source} ORDER BY chunk_no", tags)
+    if [row[0] for row in cur.fetchall()] == expected:
+        return 0
+    # 갱신 시 같은 문서 번호의 이전 판본만 교체한다. 다른 문서는 보존한다.
+    cur.execute(f"DELETE FROM rag_chunks WHERE {source}", tags)
+    _insert_chunks(cur, expected, vectors)
+    cur.execute(f"""SELECT content FROM rag_chunks WHERE ({source})
+                    AND vector_dims(embedding)=768 ORDER BY chunk_no""", tags)
+    if [row[0] for row in cur.fetchall()] != expected:
+        raise RuntimeError("저장 결과가 원문과 달라 등록을 취소합니다.")
+    return len(expected)
+
+
+def ingest_pdf(path, *, apply=False):
+    """기본적으로 문서만 검증하고, 명시적으로 요청한 경우에만 DB에 등록한다."""
+    records = _prepare_pdf(path)
+    if apply:
+        contents = [content for content, _ in records]
+        count = _store_chunks(contents, _embed_pdf(records), replace_pdf=True)
+    else:
+        count = 0
+    return {"청크수": len(records), "저장건수": count, "미리보기": records[0][0]}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pdf", type=Path)
+    parser.add_argument("--apply", action="store_true", help="검증 후 DB에 반영")
+    args = parser.parse_args()
+    logging.getLogger("pdfminer").setLevel(logging.ERROR)
+    result = ingest_pdf(args.pdf, apply=args.apply)
+    print(f"{PDF_DOC} 검증 완료: {result['청크수']}개 (입력 상한 {MAX_TOKENS}토큰)")
+    if args.apply:
+        print(f"반영 {result['저장건수']}건 (0건이면 기존 등록본과 동일)")
+    else:
+        print("미리보기만 실행했습니다.", result["미리보기"])
+
+
+# FastAPI가 이 모듈을 import할 때는 등록 작업을 실행하지 않는다.
+if __name__ == "__main__":
+    main()
