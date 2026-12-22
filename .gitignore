@@ -1,3 +1,5 @@
+.gitignore
+
 # 가상환경
 .venv/
 venv/
@@ -14,10 +16,12 @@ runs/
 *.pt
 
 *wook\ignore
-*gitignore
 *.pth
 *.onnx
-
+*.onnx.data
 # 영상 (용량 큼)
 *.mp4
 *.mov
+
+
+.env
