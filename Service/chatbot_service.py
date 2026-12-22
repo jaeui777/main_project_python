@@ -562,12 +562,12 @@ def _pdf_chunks(path):
 
 def _prepare_pdf(path):
     records = []
-    for prefix, first, last, text in _pdf_chunks(path):
+    for prefix, _, _, text in _pdf_chunks(path):
+        # FAQ 제목의 'Q1.' 번호는 저장하지 않는다. 문서 번호·쪽수도 붙이지 않는다.
+        text = re.sub(r"^Q\d+\.\s*", "", text)
         if _token_count(text) > MAX_TOKENS:
             raise ValueError(f"긴 표 행 또는 문장을 검토하세요: {text[:50]}")
-        pages = str(first) if first == last else f"{first}-{last}"
-        # 출처는 답변에서 볼 수 있게 원문에만 붙인다. 유사도에는 본문만 사용한다.
-        records.append((f"{prefix}[{PDF_DOC} {pages}쪽]\n{text}", text))
+        records.append((f"{prefix}{text}", text))
     return records
 
 
@@ -582,16 +582,15 @@ def _embed_pdf(records):
 
 
 def _replace_pdf(cur, expected, vectors):
-    source = "starts_with(content, %s) OR starts_with(content, %s)"
-    tags = (f"[{PDF_DOC} ", f"{ADMIN_PREFIX} [{PDF_DOC} ")
-    cur.execute(f"SELECT content FROM rag_chunks WHERE {source} ORDER BY chunk_no", tags)
+    # 청크에 문서 번호를 붙이지 않으므로 운영지침 등록본이 rag_chunks 전체를 이룬다.
+    # 갱신 시 기존 청크를 모두 지우고 새 판본으로 교체한다. (/chatbot/ingest 로 넣은 텍스트도 함께 지워진다)
+    cur.execute("SELECT content FROM rag_chunks ORDER BY chunk_no")
     if [row[0] for row in cur.fetchall()] == expected:
         return 0
-    # 갱신 시 같은 문서 번호의 이전 판본만 교체한다. 다른 문서는 보존한다.
-    cur.execute(f"DELETE FROM rag_chunks WHERE {source}", tags)
+    cur.execute("DELETE FROM rag_chunks")
     _insert_chunks(cur, expected, vectors)
-    cur.execute(f"""SELECT content FROM rag_chunks WHERE ({source})
-                    AND vector_dims(embedding)=768 ORDER BY chunk_no""", tags)
+    cur.execute("""SELECT content FROM rag_chunks
+                   WHERE vector_dims(embedding)=768 ORDER BY chunk_no""")
     if [row[0] for row in cur.fetchall()] != expected:
         raise RuntimeError("저장 결과가 원문과 달라 등록을 취소합니다.")
     return len(expected)
