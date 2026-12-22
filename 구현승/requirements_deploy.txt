@@ -1,9 +1,0 @@
-# 번호판 서버 배포용 (torch 없이 실행)
-# 설치: pip install -r 구현승/requirements_deploy.txt
-# 필요한 데이터: C:\chagokdata\results\현승\onnx\ (plate_yolo.onnx, plate_ocr.onnx, ocr_chars.json)
-onnxruntime            # NVIDIA GPU 쓰려면 onnxruntime-gpu
-opencv-python-headless
-numpy
-fastapi
-uvicorn
-python-multipart

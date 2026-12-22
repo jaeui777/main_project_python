@@ -1,0 +1,198 @@
+# ~~ 번호판 운영·학습 안내를 assets/plate로 옮기고 새 실행 명령과 경로를 반영했다.
+==============================================================
+ 왔어? 번호판 탐지 + OCR 실행 방법
+ 담당: 현승   /   마지막 수정: 2026-12-12
+==============================================================
+
+[전체 흐름]
+  영상 → YOLO 번호판 위치 탐지 → 첫 번째 차부터 순서대로 추적 → 번호판 자르기
+       → OCR(전이학습)로 글자 읽기 → 형식 검사 + 여러 프레임 투표 → 최종 번호 확정
+
+
+--------------------------------------------------------------
+ 폴더 구조 (번호판 추론은 ONNX Runtime 사용)
+--------------------------------------------------------------
+ main_project_python/
+ ├─ AppStart.py                      통합 서버 실행 (8000번)
+ ├─ Controller/plate_controller.py   번호판 HTTP 요청 및 응답 (/plate)
+ ├─ Service/
+ │  ├─ server_config.py              통합 서버 주소
+ │  ├─ plate_service.py              모델 로딩과 사진·영상 인식 요청 처리
+ │  ├─ plate_recognizer.py           ONNX 탐지·OCR·추적·투표
+ │  ├─ plate_paths.py                모델·학습 데이터·영상 경로
+ │  └─ plate_video_io.py             한글 경로 영상과 임시 파일 처리
+ ├─ tools/plate/                     직접 실행하는 스크립트 (서버는 안 씀)
+ │  ├─ commands.py                   번호판 실행 메뉴 (.venv 자동 사용)
+ │  ├─ check_*.py                    API·입출구 영상·Spring 확인
+ │  ├─ stream_client.py              차량별 스트림 표시
+ │  └─ train_*.py 등                 탐지·OCR 학습과 ONNX 변환
+ └─ assets/plate/                    입출구·학습 영상과 라벨, 실행 안내, 설치 목록 참조
+ ※ 아래 명령은 main_project_python 폴더에서 실행
+
+ [누가 무엇을]
+   팀원·배포 서버 : 통합 서버 실행 → ONNX 모델 3개 + 프로젝트 루트 requirements.txt
+   현승           : 다시 학습 → ONNX 변환(export_onnx, export_paddle_onnx) → model\plate 파일을 팀원에게 다시 공유
+
+--------------------------------------------------------------
+ 0. 처음 한 번만: 환경 준비
+--------------------------------------------------------------
+ (1) main_project_python 폴더에서 터미널 열기 (VS Code 터미널 = PowerShell)
+
+ (2) 저장소 옆에 가상환경을 만들고 켜기
+     python -m venv ..\main_project_python_venv
+     ..\main_project_python_venv\Scripts\Activate.ps1
+
+ (3) 패키지 설치
+     팀원·배포 (욱·훈석·번호판 통합 서버):
+         python -m pip install -r requirements.txt
+         ※ assets/plate/requirements_plate_deploy.txt도 같은 목록을 참조함
+         ※ 번호판은 ONNX Runtime을 사용하고, 욱의 Ultralytics는 PyTorch에 의존함
+         ※ NVIDIA GPU로 돌리려면 onnxruntime 대신 onnxruntime-gpu
+     현승 (다시 학습할 때만):
+         pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+         pip install ultralytics opencv-python pandas pillow onnx onnxruntime requests
+     현승 (OCR 비교·PaddleOCR 변환할 때만, 별도 가상환경 venv-ocr):
+         pip install paddlepaddle==3.2.0 -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
+         pip install paddleocr==3.7.0 onnxruntime pandas
+
+ (4) 번호판 모델 넣기 (*.onnx는 깃에 안 올라감 → 현승에게 받기)
+     main_project_python\model\plate\   plate_yolo.onnx · plate_ocr.onnx · ocr_chars.json
+     (욱 모델도 같은 model 폴더에 있음. C:\chagokdata는 더 이상 안 씀)
+     학습 데이터(현승만): 바탕화면 차곡 데이터 (다른 곳이면 $env:CHAGOK_TRAIN_DATA="경로")
+     어느 폴더를 쓰는지 확인: python -B -m Service.plate_paths
+
+
+--------------------------------------------------------------
+ 1~4. 학습과 ONNX 변환 (현승만, 이미 끝남)
+--------------------------------------------------------------
+ ※ 학습 가중치는 학습 데이터 폴더의 results\현승\ 에 저장하고, ONNX는 model\plate\ 에 저장함
+
+ 1) 번호판 위치 YOLO 전이학습 - 최신 YOLO26n 사용 (약 20~30분, GPU 기준)
+     python -B -m tools.plate.train_detector
+     → results\현승\plate_yolo26\weights\best.pt
+       (예전 YOLOv8n 결과: plate_baseline, mAP50 0.970)
+
+ 2) OCR 전이학습 - PaddleOCR 한국어 PP-OCRv5 (Colab L4 GPU, 10에폭 약 3시간 20분)
+     python -B -m tools.plate.build_ocr_training_labels      # AI Hub 정답표 (8만 장, 몇 분)
+     python -B -m tools.plate.build_paddle_labels --pack     # PaddleOCR 정답표 + Colab 업로드용 zip
+     → zip을 구글 드라이브에 올리고 tools\plate\paddle_ocr_colab.ipynb를 Colab에서 실행
+     → 드라이브 chagok\paddle_plate_rec\inference 를 runs\paddle_plate_rec\inference 에 받기
+     정확도 (검증 1만 장): 기본 EasyOCR 27.8% → 전이학습 EasyOCR 72.2% → 전이학습 PaddleOCR 83.4%
+     비교: python -B -m tools.plate.compare_ocr --engines server paddle_ft --n 10000  (venv-ocr)
+
+ 3) 시연 영상으로 YOLO 추가 전이학습 (약 10분)
+     python -B -m tools.plate.train_video_detector
+     → results\현승\plate_video_ft26\weights\best.pt
+     ※ python -B -m tools.plate.commands yolo26 명령(메뉴 5번)으로 1)과 3)을 한 번에 실행 가능
+
+ 4) ONNX로 변환 (학습할 때마다 한 번)
+     YOLO (메뉴 6번):  python -B -m tools.plate.export_onnx         → model\plate\plate_yolo.onnx
+     PaddleOCR (venv-ocr):
+         paddlex --paddle2onnx --paddle_model_dir runs/paddle_plate_rec/inference --onnx_model_dir runs/paddle_plate_rec/onnx
+         (Windows에서 DLL 오류가 나면 Linux·Colab에서 변환)
+         python -B -m tools.plate.export_paddle_onnx              → model\plate\plate_ocr.onnx · ocr_chars.json
+     → model\plate 파일 3개를 zip으로 묶어 팀원에게 다시 공유
+
+
+--------------------------------------------------------------
+ 5. 번호판 인식 API (8000번 통합 서버)
+--------------------------------------------------------------
+ 서버 켜기 (아래 명령 중 하나만 실행):
+     python AppStart.py
+     같은 서버를 실행하는 명령: python -B -m tools.plate.commands api 또는 python -B -m Controller.plate_controller
+     → http://127.0.0.1:8000/swagger 에서 욱·훈석·번호판 API 확인
+     ※ 번호판은 첫 /plate 요청에서 모델을 불러옴. 모델 문제가 있으면 /plate 요청에 503 응답
+
+ 다른 터미널에서 테스트:
+     python -B -m tools.plate.check_api   (입구 영상 entry_camera.mp4로 테스트)
+     python -B -m tools.plate.commands test      (실행 중인 통합 서버를 사용하고, 없으면 임시로 실행)
+
+ 주소
+     GET  /plate/health   서버 상태
+     POST /plate/image    사진 1장 (form-data: file)      → 가장 가까운 차 번호판
+     POST /plate/frames   사진 여러 장 (form-data: files) → 투표로 확정 (더 정확, 추천)
+     POST /plate/video    영상 1개 (form-data: file)      → 들어온 순서대로 차마다 번호
+     POST /plate/video/stream  영상 1개 (form-data: file)  → 번호판을 확인할 때마다 JSON 한 줄 전송
+
+ 응답 예 (image):
+     {"번호판": "12가3456", "상태": "OK", "탐지신뢰도": 0.93, "좌표": [604, 390, 667, 406], "탐지개수": 1}
+ 상태: OK(확정) / NEEDS_CHECK(관리자 확인 필요) / NOT_FOUND(번호판 없음)
+ 번호판은 띄어쓰기 없이 돌려줌 (12가3456)
+
+ 번호판을 한 대씩 콘솔에 표시하기:
+     python -B -m tools.plate.commands stream
+     python -B -m tools.plate.commands stream "D:\영상\입구.mp4"
+     경로를 생략하면 기본 입구 영상(entry_camera.mp4)을 사용함.
+     영상 업로드 후 기존 프레임 투표 기준을 충족한 차량은 분석 중에 즉시 한 번 전송함.
+     추적이 끝날 때까지 확정하지 못한 차량은 NEEDS_CHECK 결과 한 건으로 전송함.
+     응답 형식은 UTF-8 NDJSON(application/x-ndjson)이며 분석 완료 시 연결이 종료됨.
+     PowerShell에서 직접 요청: curl.exe -N -F "file=@assets/plate/entry_camera.mp4" http://127.0.0.1:8000/plate/video/stream
+     Spring 연동에 쓰는 POST /plate/video는 기존 JSON 응답을 유지함.
+
+
+--------------------------------------------------------------
+ 6. 입구·출구 단속카메라 영상 테스트 (차 3대)
+--------------------------------------------------------------
+ 영상: assets\plate\entry_camera.mp4 (입구), exit_camera.mp4 (출구)
+       차단기 앞에서 한 대씩 멈췄다가 지나감, 흑백 적외선 카메라 느낌
+       원본: AGH 주차장 영상 데이터셋 (번호판만 한국식으로 합성) → 발표 자료에 출처 표기
+ 정답: 입구 12가3456 → 34바5678 → 78나9012
+       출구 78나9012 → 34바5678 → 12가3456
+       (프레임별 번호판 좌표: entry_camera_labels.csv, exit_camera_labels.csv)
+
+ 실행 (.venv 켠 상태, main_project_python 폴더에서):
+     python -B -m tools.plate.check_videos
+     또는 python -B -m tools.plate.commands lpr  (메뉴 3번)
+ → 두 영상 모두 결과: 성공 이 나오면 OK
+ ※ API로 볼 때는 /plate/video 에 entry_camera.mp4 를 올리면 같은 결과
+
+
+--------------------------------------------------------------
+ 7. Spring 연동 테스트
+--------------------------------------------------------------
+ 흐름: Spring /api/plate/entry, /api/plate/exit (관리자 토큰 필요)
+       → 통합 서버 /plate/video (8000번) → 차량목록 응답 (방향 IN / OUT)
+ 준비:
+   - Spring은 기본값 http://127.0.0.1:8000 을 사용함
+   - chagok_java/.env 에 과거 번호판 포트를 명시했다면 PLATE_API_BASE_URL=http://127.0.0.1:8000 으로 변경
+   - PostgreSQL: DB chagok, 계정 root / 1234, 샘플 데이터(chagok_sample.sql) 한 번 넣기
+ 켜는 순서: PostgreSQL → 통합 서버(8000) → Spring(8080) → 테스트
+ 실행: python -B -m tools.plate.check_spring   (admin01 / 1234 로그인 후 입구·출구 영상 업로드)
+ 기대 결과: 입구 12가3456 → 34바5678 → 78나9012, 출구 78나9012 → 34바5678 → 12가3456
+ 차량 등록·승인 흐름은 테스트 DB에서 python -B -m tools.plate.check_spring_registration 으로 확인함.
+
+
+--------------------------------------------------------------
+ 8. 배포용 경량화 (ONNX, 12/10)
+--------------------------------------------------------------
+ 학습된 모델을 ONNX로 변환해 기존 인식 규칙과 /plate API 경로를 사용함
+ - 번호판 API와 번호판 테스트의 추론 엔진은 ONNX Runtime
+ - 모델 준비 확인: http://127.0.0.1:8000/plate/health 에서 상태 ready, 엔진 onnx
+ - 배포 서버: 루트 requirements.txt 설치 + model\plate\ 폴더
+ ※ 단속카메라처럼 폭 1280 미만 영상은 조각 탐지 없이 통째로 찾음 (CPU에서 빠르게)
+
+
+--------------------------------------------------------------
+ 자주 나는 오류
+--------------------------------------------------------------
+ - 영상을 못 열었어요       → assets\plate 에 entry_camera.mp4, exit_camera.mp4 가 있는지 확인
+ - ONNX 파일이 없어요      → python -B -m Service.plate_paths 로 표시한 ONNX_DIR에 파일 3개가 있는지 확인
+ - No module named onnxruntime → python -m pip install -r requirements.txt
+ - 파일을 찾을 수 없음      → python -B -m Service.plate_paths 로 데이터 폴더 확인
+ - No module named ...     → ..\main_project_python_venv\Scripts\Activate.ps1 및 패키지 설치 확인
+ - (학습할 때) CUDA 관련 오류 / 너무 느림 → GPU 버전 torch 설치 확인:
+     python -c "import torch; print(torch.cuda.is_available())"   (True 여야 GPU 사용)
+
+
+--------------------------------------------------------------
+ 결과 요약 (발표용)
+--------------------------------------------------------------
+ - YOLO 번호판 탐지 (YOLOv8n): mAP50 0.970 → 영상 추가 학습 후 1.0 / YOLO26n: 학습 후 기록
+ - OCR: 27.8% → 72.2% (전이학습)
+ - 비엔나 영상: 1번 차 2프레임에 고정, 2번 차 97프레임에 고정
+         한 장씩 정답률 약 74% → 투표로 두 대 모두 정답 (12가3456, 34바5678)
+ - 입구·출구 단속카메라 영상(차 3대, 12/9):
+     입구 12가3456(114표) → 34바5678(114표) → 78나9012(122표) 전부 정답, 확정
+     출구 78나9012(137표) → 34바5678(121표) → 12가3456(116표) 전부 정답, 확정
+     한 장씩 정답률 77~96% → 투표로 6대 모두 정답
+ - 번호판 저장 형식: 띄어쓰기 없이 (예: 12가3456)

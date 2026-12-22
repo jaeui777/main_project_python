@@ -15,6 +15,9 @@ __pycache__/
 runs/
 *.pt
 
+# 번호판 배포 모델과 학습 자료는 팀원에게 별도로 받는다.
+/chagokdata/
+
 *wook\ignore
 *.pth
 *.onnx
@@ -23,5 +26,15 @@ runs/
 *.mp4
 *.mov
 
+# 번호판 확인·학습용 예제 영상은 Git에 포함한다.
+!/assets/plate/entry_camera.mp4
+!/assets/plate/exit_camera.mp4
+!/assets/plate/plate_training_demo.mp4
 
+*.data
+
+# DB 비밀번호, API 키 등 비밀값
 .env
+
+# # DB 비밀번호와 주간 리포트 생성 모델 담은 파일
+# .env
