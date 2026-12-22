@@ -121,6 +121,14 @@ def benefit_keyword(query: str) -> str | None:
     return None
 
 
+FEE_RULE_TITLE = "제38조 (요금 계산 순서)"
+
+def is_fee_query(query: str) -> bool:
+    """요금이나 '40분이면?'처럼 주차 시간을 묻는 질문."""
+    text = re.sub(r"\s+", "", query)
+    return bool(re.search(r"요금|얼마|금액|주차비|\d+(분|시간)", text))
+
+
 def search_chunks(contents, *, admin=False):
     # 역할은 서버의 호출 경로에서 정한다. 사용자가 보낸 본문이나 모델이 결정하지 않는다.
     # 회원의 일반 무료 시간 질문에만 회차 규정을 우선한다.
@@ -153,6 +161,12 @@ def search_chunks(contents, *, admin=False):
             params + (vector, SEARCH_LIMIT),
         )
         rows = cur.fetchall()
+        # 요금 계산 질문은 유사도와 관계없이 계산 순서 조항을 함께 준다.
+        # (없으면 회차 무료 30분과 등급 무료 시간을 이중으로 빼는 계산 오류가 난다)
+        if is_fee_query(contents) and not any(FEE_RULE_TITLE in row[1] for row in rows):
+            cur.execute("""select chunk_no, content, 1 - (embedding <=> %s) from rag_chunks
+                           where strpos(content, %s) > 0 order by chunk_no""", (vector, FEE_RULE_TITLE))
+            rows = cur.fetchall() + rows
     return [ {  '청크번호':row[0], '원문':row[1],
             '유사도':row[2]  } for row in rows  ]
 
@@ -216,7 +230,54 @@ def get_parking_status(branch_name: str = '', config: RunnableConfig = None) -> 
                 lines.append(f"  - {f['층']}: {_tally(f)} ({zones})")
     return '\n'.join(lines)
 
-USER_TOOLS = {t.name: t for t in (search_rules, get_parking_status)}
+# 운영지침 제34조·제38조 요금 기준. 지침의 요금이 바뀌면 이 값도 함께 바꾼다.
+FEE_RETURN_FREE = 30          # 입차 후 이 시간(분) 이내 출차하면 전액 무료
+FEE_UNIT_MIN, FEE_UNIT = 10, 1000   # 10분당 1,000원 (10분 미만 올림)
+FEE_DAY_MIN, FEE_DAY_MAX = 1440, 30000  # 입차 시각부터 24시간마다 최대 30,000원
+FEE_GRADES = {"비회원": 0, "일반 회원": 60, "VIP": 120}  # 30분 초과 시 빼는 등급별 무료 시간(분)
+
+def parking_fee(minutes: int, free: int) -> int:
+    if minutes <= FEE_RETURN_FREE:
+        return 0
+    total = 0
+    for start in range(0, minutes, FEE_DAY_MIN): # 24시간 구간마다 상한 적용, 무료 시간은 입차 시각부터 뺀다
+        charged = max(0, min(minutes, start + FEE_DAY_MIN) - max(start, free))
+        total += min(FEE_DAY_MAX, -(-charged // FEE_UNIT_MIN) * FEE_UNIT)
+    return total
+
+@tool
+def calculate_parking_fee(minutes: int, grade: str = '') -> str:
+    """주차한 시간으로 주차 요금을 계산합니다. '50분 주차하면 얼마?', 'VIP인데 1시간 22분 주차했어' 처럼
+    주차 시간이 나오는 요금 질문에 반드시 사용합니다. 사전 정산·유예 시간·환불은 계산하지 않습니다.
+    minutes: 총 주차 시간을 분으로 바꾼 값 (예: 1시간 22분 → 82, 3시간 → 180).
+    grade: '비회원', '일반 회원', 'VIP' 중 하나. 등급을 말하지 않았으면 빈 문자열(모든 등급 계산)."""
+    if minutes < 0 or minutes > 60 * 24 * 31:
+        return "[실패] 주차 시간은 0분부터 31일 이내로 알려 주세요."
+    key = re.sub(r"\s+", "", grade or "").upper()
+    if key in ("일반", "일반회원", "NORMAL", "회원"):
+        grade = "일반 회원"
+    elif "VIP" in key:
+        grade = "VIP"
+    elif key in ("비회원", "미가입"):
+        grade = "비회원"
+    else:
+        grade = ""
+    grades = [grade] if grade else list(FEE_GRADES)
+    lines = [f"총 주차 시간 {minutes}분 (제34조·제38조 기준 계산 결과)"]
+    for g in grades:
+        free = FEE_GRADES[g]
+        if minutes <= FEE_RETURN_FREE:
+            how = f"입차 후 {FEE_RETURN_FREE}분 이내 출차라 회차 무료"
+        else:
+            left = max(0, minutes - free)
+            how = (f"{FEE_RETURN_FREE}분 초과 → {minutes}분 - 무료 {free}분 = {left}분"
+                   + (f" → 10분 단위 올림 {-(-left // FEE_UNIT_MIN) * FEE_UNIT_MIN}분 × 1,000원/10분" if left else ""))
+            if minutes > FEE_DAY_MIN:
+                how += ", 24시간마다 최대 30,000원 적용"
+        lines.append(f"- {g}: {parking_fee(minutes, free):,}원 ({how})")
+    return '\n'.join(lines)
+
+USER_TOOLS = {t.name: t for t in (search_rules, get_parking_status, calculate_parking_fee)}
 USER_LLM = LLM.bind_tools(list(USER_TOOLS.values()))
 USER_MAX_STEPS = 4 # 도구 호출 반복 상한 (무한 반복 방지)
 
@@ -229,9 +290,16 @@ USER_SYSTEM_PROMPT = DOCUMENT_RULE + """주차장 '차곡' 회원의 질문에 �
    검색 결과에 없는 규정은 추측하지 말고 '제공된 문서에서 관련 정보를 찾을 수 없습니다'라고 답합니다.
 2. 지금의 빈자리·혼잡도·주차 상황·운영 상태 질문은 get_parking_status 로 조회하고, 조회 결과의 숫자만 사용합니다.
    실시간 현황은 지금 시각 기준이며 자리를 예약해 주는 것이 아니라는 점을 짧게 덧붙입니다.
-3. 짧은 후속 질문은 이전 대화를 보고 무엇을 묻는지 판단해 알맞은 도구를 다시 호출합니다. 이전 답변의 내용을 근거로 재사용하지 않습니다.
-4. 규정에 있는 요금·시간 기준으로 계산할 수 있는 값(예: 40분 주차 요금)은 추측이 아니므로 직접 계산하고,
-   적용한 규정과 계산 과정을 함께 보여줍니다. 평일·주말처럼 조건에 따라 달라지면 조건별로 계산합니다.
+3. '그건 얼마야?', '그럼 VIP는?', '40분이면?', '왜?', '거기는?' 같은 막연한 질문은 이전 대화에서 가리키는 대상(지점·요금·시간·등급·상황)을 찾아
+   빠진 말을 채운 완전한 질문으로 바꾼 뒤 알맞은 도구를 호출합니다. 이전 답변의 내용을 근거로 재사용하지 않고 다시 검색합니다.
+   이전 대화가 없거나 가리키는 대상이 여러 개라 정할 수 없으면, 검색을 반복하지 말고 가장 그럴듯한 뜻으로 답한 뒤
+   '혹시 ○○을 물으신 거라면 다시 말씀해 주세요'처럼 다른 뜻을 짧게 되묻습니다. 아예 짐작할 수 없으면 무엇이 궁금한지 예시와 함께 되묻습니다.
+   같은 뜻의 검색어로 search_rules 를 두 번 넘게 호출하지 않습니다.
+4. 주차 시간이 나오는 요금 질문(예: '50분 주차하면 얼마?', 'VIP 1시간 22분')은 직접 계산하지 말고 calculate_parking_fee 로 계산하고,
+   도구가 돌려준 금액과 계산 과정의 숫자는 바꾸지 말고, 첫 문장에 금액을 말한 뒤 계산 과정을 '-' 목록의 쉬운 문장으로 풀어 줍니다.
+   한 등급에 금액을 하나만 말합니다.
+   '일반주차', '일반'은 일반 회원으로 보고, 등급을 말하지 않았으면 grade 를 비워 등급별 금액을 모두 보여줍니다.
+   사전 정산 후 유예 시간 초과처럼 도구가 다루지 않는 경우만 search_rules 의 '요금 계산 순서' 조항 단계를 그대로 따라 계산합니다.
 5. 도구가 '[실패]' 를 돌려주면 그 내용을 그대로 안내합니다. 주차와 관계없는 질문은 주차 관련 질문만 도와드릴 수 있다고 답합니다.
 6. 답변은 한국어로 간결하게, 마크다운 기호(**, #) 없이 일반 문장과 '-' 목록으로 작성합니다."""
 
@@ -276,6 +344,11 @@ def user_chat(contents, history=None, parking=None):
             except Exception as error: # DB 연결 등 도구 오류는 실패로 알려 추측 답변을 막는다.
                 messages.append(ToolMessage(content=f"[실패] 조회 중 오류가 발생했습니다 ({type(error).__name__}).",
                                             tool_call_id=call['id']))
+    if not answer:
+        # 도구 호출 상한에 걸려도 지금까지 찾은 결과로 답하게 한다. (도구 없이 한 번 더 호출)
+        messages.append(HumanMessage(content="[안내] 도구를 더 호출할 수 없습니다. 지금까지의 조회 결과만으로 답하고, "
+                                             "근거가 부족하면 무엇을 더 알려 주면 되는지 되물어 주세요."))
+        answer = message_text(LLM.invoke(messages).content).strip()
     if not answer:
         answer = "질문을 처리하지 못했습니다. 한 번에 하나씩 다시 질문해 주세요."
     return {'질문': contents, '답변': answer, '사용도구': used, '참고문서': config['configurable']['references']}
