@@ -60,12 +60,13 @@ def compare_text(name, value):
     if value.last == 0:
         return f"- {name}: {value.current}대 (지난주 같은 기간 기록이 없어 비교할 수 없음)"
     
-    if value.diff == 0:
-        return f"- {name}: {value.current}대 (지난주 같은 기간과 같음)"
+    if value.diff == 0:  # 지난주 숫자도 같이 줘야 "0대, 0%"처럼 지어내지 않는다
+        return f"- {name}: {value.current}대 (지난주 같은 기간 {value.last}대와 같음)"
     
     word = "증가" if value.diff > 0 else "감소"
+    # 프롬프트 예시와 같은 "○대(○%) 증가" 모양 ("5대 증가, 7% 증가"로 주면 %를 빼먹었다)
     return (f"- {name}: {value.current}대 (지난주 같은 기간 {value.last}대보다 "
-            f"{abs(value.diff)}대 {word}, {abs(value.diffPercent)}% {word})")
+            f"{abs(value.diff)}대({abs(value.diffPercent)}%) {word})")
                 # abs(value.diff) : 부호를 뗀 값. -2 → "2대 감소"
 
 
@@ -84,7 +85,39 @@ def stats_text(stats):
     lines.append(f"- 번호판 확인이 필요한 기록: {stats.needsCheck}건")
     return "\n".join(lines)
 
-# 예상 결과 : - 입차: 120대 (지난주 같은 기간 100대보다 20대 증가, 20% 증가)
+# 예상 결과 : - 입차: 120대 (지난주 같은 기간 100대보다 20대(20%) 증가)
+
+
+# 첫 문단(이번 주 현황)은 숫자를 순서대로 나열할 뿐이라 LLM 없이 코드로 만든다
+# (LLM에 맡기면 %를 빼먹거나 입차·출차 문장이 섞였다)
+def compare_clause(name, value):
+    # 끝에 "고" 또는 "습니다"를 붙여 쓰도록 어간까지만 만든다
+    if value.last == 0:
+        return f"{name}는 {value.current}대로 지난주 같은 기간 기록이 없어 비교할 수 없"
+    if value.diff == 0:
+        return f"{name}는 {value.current}대로 지난주 같은 기간 {value.last}대와 같"
+    word = "증가" if value.diff > 0 else "감소"
+    return (f"{name}는 {value.current}대로 지난주 같은 기간 {value.last}대보다 "
+            f"{abs(value.diff)}대({abs(value.diffPercent)}%) {word}했")
+
+
+def summary_text(stats):
+    sentences = [
+        f"이번 주 {stats.branchName}의 {compare_clause('입차', stats.entries)}고, "
+        f"{compare_clause('출차', stats.exits)}습니다."
+    ]
+
+    peak = f"입차가 가장 많은 시간은 {stats.peakHour}시(입차 {stats.peakHourEntries}대)" if stats.peakHour is not None else None
+    parked = f"평균 주차 시간은 {stats.avgParkedMinutes}분" if stats.avgParkedMinutes is not None else None
+    if peak and parked:
+        sentences.append(f"{peak}이고, {parked}입니다.")
+    elif peak or parked:  # 출차가 없으면 평균 주차 시간이 없다
+        sentences.append(f"{peak or parked}입니다.")
+
+    sentences.append(f"미정산 출차는 {stats.unpaidExits}대이고, 번호판 확인이 필요한 기록은 {stats.needsCheck}건입니다.")
+    return " ".join(sentences)
+
+# 예상 결과 : 이번 주 강남점의 입차는 120대로 지난주 같은 기간 100대보다 20대(20%) 증가했고, 출차는 ... 증가했습니다. 입차가 가장 많은 시간은 14시(입차 18대)이고, 평균 주차 시간은 95분입니다. 미정산 출차는 5대이고, 번호판 확인이 필요한 기록은 3건입니다.
 
 
 # [3] 검색어 고르기와 규정 검색 (R) ====================================================================================
@@ -94,7 +127,7 @@ def choose_questions(stats):
     topics = [
         (stats.unpaidExits > 0, "미납 차량이 늘었을 때 조치"),
         (stats.needsCheck > 0, "번호판 수동 보정 방법"),
-        (stats.peakHour is not None, "혼잡 시간대 유도 요원 배치"),
+        # 혼잡도(제97조)는 점유율로 판단하는데 주간 숫자에 점유율이 없어서 검색하지 않는다
         (8 <= stats.start.day <= 14, "정기 휴점일 주차장 폐쇄"),  # 이번 주 월요일이 그 달의 둘째 주 월요일이라면?
         (stats.to.month == 12, "방문객이 집중되는 시기"),
         (stats.to.month == 12 and stats.to.day >= 20, "연말 운영시간 연장"),
@@ -118,28 +151,30 @@ system: 지켜야 할 규칙
 human: 이번 주 자료
 '''
 
-# 프롬프트(A): 숫자와 규정을 함께 넣는다
+# 프롬프트(A): 숫자와 규정을 함께 넣고, 둘째 문단(관리자가 할 일)만 쓰게 한다
+# 첫 문단(현황)은 summary_text()가 코드로 만든다
+NO_ACTION = "이번 주에 따로 조치할 일은 없습니다."
+
 PROMPT = ChatPromptTemplate.from_messages([
-    ("system", 
-    """너는 백화점 주차장 관리자에게 주간 리포트를 써 주는 도우미다.
-    두 문단으로 쓰고, 문단 사이는 한 줄 비운다.
+    ("system",
+    """너는 백화점 주차장 관리자에게 주간 리포트의 '관리자가 할 일' 문단을 써 주는 도우미다.
+    이번 주 현황 문단은 이미 따로 있으므로, 현황을 다시 정리하지 말고 할 일만 쓴다.
 
-    첫 문단: 이번 주 현황
-    - 입차와 출차는 지난주보다 몇 대, 몇 % 변했는지 반드시 함께 쓴다.
-    - 입차가 가장 많은 시간, 평균 주차 시간, 미정산 출차, 번호판 확인이 필요한 기록을 쓴다.
-
-    둘째 문단: 관리자가 할 일
-    - [운영 규정]을 그대로 베끼지 말고 이번 주 숫자와 연결해 쓴다. 예) 미정산 출차 ○대는 미납 차량으로 등록해야 합니다(제42조).
+    쓰는 방법
+    - 한 문단으로, 조치 하나에 한 문장씩 쓴다.
+    - [운영 규정]을 그대로 베끼지 말고 이번 주 숫자와 연결해 아래 예시처럼 쓴다.
+      예) 미정산 출차 ○대는 미납 차량으로 등록해야 합니다(제42조).
+      예) 번호판 확인이 필요한 기록 ○건은 관리자 웹에서 원본 이미지를 확인해 수동 보정해야 합니다(제101조).
     - 미정산 출차가 1대 이상이면 제42조를, 번호판 확인이 필요한 기록이 1건 이상이면 제101조를 반드시 쓴다.
-    - 나머지 규정은 이번 주에 해당할 때만 쓰고, 해당하지 않는 규정은 언급하지 않는다.
-    - 쓸 조치가 하나도 없을 때만, 둘째 문단에 '이번 주에 따로 조치할 일은 없습니다.' 한 문장만 쓴다.
+    - 나머지 규정은 이번 주에 해당할 때만 쓴다.
+    - 0대, 0건인 항목과 해당하지 않는 규정은 아예 말하지 않는다.
+    - 쓸 조치가 하나도 없으면 '이번 주에 따로 조치할 일은 없습니다.' 한 문장만 쓴다. 조치를 하나라도 썼으면 이 문장은 쓰지 않는다.
 
     지켜야 할 규칙
     1. [이번 주 숫자]에 있는 숫자만 그대로 쓴다. 새로 계산하거나 단위를 바꾸지 않는다.
-    2. 숫자가 변한 원인이나 번호판을 잘못 인식한 원인(오염, 빗물, 역광 등)은 쓰지 않는다.
-    3. 점유율은 주어지지 않으므로 혼잡 단계를 판단하지 않는다.
-    4. 정기 휴점일은 지점마다 다를 수 있으므로 휴점했다고 단정하지 않는다.
-    5. 전체 5~7문장, '~입니다'체로 쓴다. 인사말, 제목, 목록 기호, 굵은 글씨 없이 글만 쓴다."""
+    2. 숫자가 변한 원인이나 번호판을 잘못 인식한 원인은 쓰지 않는다.
+    3. 정기 휴점일은 지점마다 다를 수 있으므로 휴점했다고 단정하지 않는다.
+    4. 모든 문장은 '~입니다'체로 쓴다. 인사말, 제목, 목록 기호, 굵은 글씨 없이 글만 쓴다."""
     ),
     ("human", """[이번 주 숫자]
 {stats}
@@ -161,17 +196,20 @@ def get_llm():
     )
 
 
-# 생성(G): 프롬프트 → Gemini → 글자만 꺼내기
+# 생성(G): 첫 문단은 코드로, 둘째 문단은 프롬프트 → Gemini → 글자만 꺼내기
 def create_report(stats):
     if stats.entries.current == 0 and stats.exits.current == 0:
         return {"report": "이번 주 입출차 기록이 아직 없습니다.", "rules": []}  # 쓸 내용이 없으면 LLM을 부르지 않는다
 
     rules = find_rules(stats)
-    rules_text = "\n".join(f"- {rule['title']}: {rule['content']}" for rule in rules) or "관련 규정 없음"
+    if rules:
+        rules_text = "\n".join(f"- {rule['title']}: {rule['content']}" for rule in rules)
+        chain = PROMPT | get_llm() | StrOutputParser()
+        actions = chain.invoke({"stats": stats_text(stats), "rules": rules_text}).strip()
+    else:
+        actions = NO_ACTION  # 연결할 규정이 없으면 할 일도 없으니 LLM을 부르지 않는다
 
-    chain = PROMPT | get_llm() | StrOutputParser()
-    report = chain.invoke({"stats": stats_text(stats), "rules": rules_text})
-    return {"report": report.strip(), "rules": rules}
+    return {"report": f"{summary_text(stats)}\n\n{actions}", "rules": rules}
 
 # [6] 연습용 숫자로 확인 ====================================================================================
 if __name__ == "__main__":

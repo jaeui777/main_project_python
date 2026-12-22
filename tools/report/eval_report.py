@@ -92,11 +92,15 @@ CHECKS = {
     "congestion_level": "혼잡 단계 판단",
     "holiday_assert": "휴점 단정",
     "unknown_number": "집계에 없는 숫자 (Spring 검증 실패 → 재시도)",
-    "sentence_count": "문장 수 5~7 아님",
+    "sentence_count": "문장 수 4~7 아님 (첫 문단 3 + 조치 1~4)",
     "paragraph_count": "문단 2개 아님",
     "format_marks": "목록·굵은 글씨·제목 사용",
     "not_applicable_talk": "해당 없는 조치를 굳이 설명",
+    "style_break": "'~입니다'체가 아닌 문장 (지시문 옮겨 적기 포함)",
 }
+
+# "~을 쓴다.", "수동 보정한다(제101조)."처럼 '~니다'가 아닌 '~다'로 끝나는 문장
+STYLE_BREAK = re.compile(r"[^니]다(?=[.(]|$)")
 
 # "혼잡도 조치는 해당하지 않습니다"처럼 안 할 일을 설명하는 문장
 NOT_APPLICABLE = re.compile(r"해당하지 않|주어지지 않|생략합니다|필요가 없|수치는 없")
@@ -155,7 +159,7 @@ def check(report, raw, rules):
         found["unknown_number"] = ", ".join(sorted(unknown, key=float))
 
     sentences = len(re.findall(r"[.!?](?=\s|$)", report))  # "합니다(제42조)."처럼 괄호 뒤에 끝나는 문장도 센다
-    if not 5 <= sentences <= 7:
+    if not 4 <= sentences <= 7:
         found["sentence_count"] = f"{sentences}문장"
 
     paragraphs = len([p for p in re.split(r"\n\s*\n", report.strip()) if p.strip()])
@@ -169,6 +173,10 @@ def check(report, raw, rules):
     talk = NOT_APPLICABLE.search(report)
     if talk:
         found["not_applicable_talk"] = re.search(r"[^.]{0,25}" + re.escape(talk.group()) + r"[^.]{0,10}", report).group().strip()
+
+    style = STYLE_BREAK.search(report)
+    if style:
+        found["style_break"] = report[max(0, style.start() - 20):style.end() + 1].strip()
 
     return found
 
