@@ -97,21 +97,62 @@ def ingest_doc(content):
 # 청크가 작고(128토큰, 표는 한 행씩) 요금 계산처럼 여러 조각이 함께 필요한 질문이 있어 6개를 가져온다.
 SEARCH_LIMIT = 6
 
+def is_basic_parking_query(query: str) -> bool:
+    """특정 혜택을 묻는 경우에는 기본 회차 규정을 우선하지 않는다."""
+    text = re.sub(r"\s+", "", query.lower())
+    if re.search(r"제휴|외부|방문|확인증|교환|환불|수선|영수증|vip|등급|쿠폰|장애|경차|전기차|할인권", text):
+        return False
+    text = re.sub(r"(구매|쇼핑|결제|구입)(없이|안하고|하지않고|내역없이)", "", text)
+    if re.search(r"구매|쇼핑|결제|구입|만원|혜택|할인|원이상", text):
+        return False
+    return "회차" in text or ("무료" in text and any(
+        word in text for word in ("주차", "입차", "출차", "시간", "몇분", "얼마나")
+    ))
+
+
+def benefit_keyword(query: str) -> str | None:
+    text = re.sub(r"\s+", "", query.lower())
+    if "vip" in text:
+        return "VIP"
+    if "제휴" in text or "외부주차장" in text:
+        return "제휴"
+    if "방문확인" in text:
+        return "방문확인"
+    return None
+
+
 def search_chunks(contents, *, admin=False):
     # 역할은 서버의 호출 경로에서 정한다. 사용자가 보낸 본문이나 모델이 결정하지 않는다.
-    vector = get_embedding( [contents] )[0] # 질문은 하나라서 2차원리스트 전달하고 1개만 받는다.
-    conn = psycopg2.connect( **DB_CONFIG )
-    register_vector(conn)
-    with conn.cursor() as cur :
-        # 기존임베딩 <=> 비교임베딩 , 유사도 기호 ,  1:높음. 0:낮음.
+    # 회원의 일반 무료 시간 질문에만 회차 규정을 우선한다.
+    basic = not admin and is_basic_parking_query(contents)
+    query = contents + " 기본 무료 주차 시간, 최초 입차 후 회차 무료 기준" if basic else contents
+    vector = get_embedding([query])[0]
+    # 벡터 상위 6건 밖의 기본 규정도 찾도록 LIMIT 전에 키워드로 우선순위를 정한다.
+    # 같은 우선순위 안에서는 코사인 거리 순으로 정렬한다.
+    priority = """
+        case
+          when content ~ '최초[[:space:]]*회차[[:space:]]*무료' then 0
+          when content ~ '(회차[[:space:]]*무료|무료[[:space:]]*회차)'
+               and content ~ '입차' and content ~ '출차' then 1
+          else 2
+        end,
+    """ if basic else ""
+    keyword = None if admin or basic else benefit_keyword(contents)
+    if keyword:
+        priority = "case when regexp_replace(content, '[[:space:]]', '', 'g') ilike %s then 0 else 1 end,"
+    params = (vector, admin, ADMIN_PREFIX)
+    if keyword:
+        params += (f"%{keyword}%",)
+    with closing(psycopg2.connect(**DB_CONFIG)) as conn, conn.cursor() as cur:
+        register_vector(conn)
         cur.execute(
-            """ select chunk_no, content, 1 - ( embedding <=> %s )
-             from rag_chunks
-             where (%s or not starts_with(content, %s))
-             order by embedding <=> %s limit %s
-            """, (vector, admin, ADMIN_PREFIX, vector, SEARCH_LIMIT) )
+            f"""select chunk_no, content, 1 - (embedding <=> %s)
+                from rag_chunks
+                where (%s or not starts_with(content, %s))
+                order by {priority} embedding <=> %s limit %s""",
+            params + (vector, SEARCH_LIMIT),
+        )
         rows = cur.fetchall()
-    conn.close()
     return [ {  '청크번호':row[0], '원문':row[1],
             '유사도':row[2]  } for row in rows  ]
 
@@ -182,6 +223,9 @@ USER_MAX_STEPS = 4 # 도구 호출 반복 상한 (무한 반복 방지)
 USER_SYSTEM_PROMPT = DOCUMENT_RULE + """주차장 '차곡' 회원의 질문에 답하는 안내 도우미입니다. 지금은 {now} (한국 시간) 입니다.
 [도구 사용 원칙]
 1. 요금·무료 시간·할인·혜택·이용 규정 질문은 search_rules 로 검색하고, 검색 결과에 있는 내용만 근거로 답합니다.
+   조건 없이 무료 주차 시간을 물으면 '기본 무료 주차 시간'으로 검색하고, 첫 문장에서 입차 후 몇 분 이내 출차하면 무료인지 답합니다.
+   초과 시 요금 기산점이 문서에 있으면 짧게 덧붙입니다. 기본 시간이 확인되지 않으면 조건부 혜택으로 대신하지 않습니다.
+   구매, 방문 확인증, 제휴 등 특정 조건을 물으면 검색어에 그 조건을 유지하고 해당 조건부터 답합니다.
    검색 결과에 없는 규정은 추측하지 말고 '제공된 문서에서 관련 정보를 찾을 수 없습니다'라고 답합니다.
 2. 지금의 빈자리·혼잡도·주차 상황·운영 상태 질문은 get_parking_status 로 조회하고, 조회 결과의 숫자만 사용합니다.
    실시간 현황은 지금 시각 기준이며 자리를 예약해 주는 것이 아니라는 점을 짧게 덧붙입니다.
