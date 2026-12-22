@@ -10,5 +10,19 @@
   "peakHourEntries": 18,
   "avgParkedMinutes": 95,
   "unpaidExits": 5,
-  "needsCheck": 3
+  "needsCheck": 3,
+  "parkedMinutes": { "current": 95, "last": 88, "diff": 7, "diffPercent": 8 },
+  "paidFee": { "current": 630000, "last": 560000, "diff": 70000, "diffPercent": 13 },
+  "unpaidFee": 42000,
+  "totalNeedsCheck": 5,
+  "longParked": 1,
+  "paidExits": { "current": 70, "last": 64, "diff": 6, "diffPercent": 9 },
+  "freeExits": { "current": 40, "last": 40, "diff": 0, "diffPercent": 0 },
+  "avgPaidFee": { "current": 9000, "last": 8800, "diff": 200, "diffPercent": 2 },
+  "busyTimes": [
+    { "day": "월요일", "hour": 14, "entries": 9 },
+    { "day": "화요일", "hour": 11, "entries": 6 }
+  ],
+  "oldestNeedsCheck": "2026-11-26T14:20:05",
+  "oldestLongParked": "2026-11-26T13:05:00"
 }

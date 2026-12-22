@@ -43,7 +43,9 @@ def compare(current, last):
     return {"current": current, "last": last, "diff": diff, "diffPercent": percent}
 
 
-def stats(start, to, entries, exits, unpaid, needs_check, peak_hour=14, peak_entries=18, avg_minutes=95):
+def stats(start, to, entries, exits, unpaid, needs_check, peak_hour=14, peak_entries=18, avg_minutes=95,
+          last_minutes=88, fee=(630000, 560000), unpaid_fee=None, old_check=0, long_parked=0,
+          paid=(70, 64), free=(40, 40), average=(9000, 8800)):
     return {
         "branchName": "강남점",
         "from": f"{start}T00:00:00", "to": f"{to}T16:00:00",
@@ -51,28 +53,48 @@ def stats(start, to, entries, exits, unpaid, needs_check, peak_hour=14, peak_ent
         "peakHour": peak_hour, "peakHourEntries": peak_entries if peak_hour is not None else 0,
         "avgParkedMinutes": avg_minutes,
         "unpaidExits": unpaid, "needsCheck": needs_check,
+        "parkedMinutes": None if avg_minutes is None or last_minutes is None else compare(avg_minutes, last_minutes),
+        "paidFee": compare(*fee),
+        "unpaidFee": unpaid * 8000 if unpaid_fee is None else unpaid_fee,
+        "totalNeedsCheck": needs_check + old_check, "longParked": long_parked,
+        "paidExits": compare(*paid), "freeExits": compare(*free), "avgPaidFee": compare(*average),
+        "busyTimes": [{"day": "월요일", "hour": peak_hour, "entries": 9},
+                      {"day": "화요일", "hour": 11, "entries": 6}] if peak_hour is not None else [],
+        "oldestNeedsCheck": "2026-10-26T14:20:05" if old_check else None,
+        "oldestLongParked": "2026-10-27T13:05:00" if long_parked else None,
     }
 
 
 CASES = {
     # 이름: (설명, 숫자)
     "base": ("미납·확인 필요 있음, 증가, 12월 둘째 주",
-             stats("2026-12-14", "2026-12-17", (120, 100), (115, 104), unpaid=5, needs_check=3)),
+             stats("2026-12-14", "2026-12-17", (120, 100), (115, 104), unpaid=5, needs_check=3,
+                   old_check=2, long_parked=1)),
     "no_action": ("조치할 일 없음 (11월 셋째 주, 미납·확인 필요 0)",
                   stats("2026-11-16", "2026-11-18", (80, 75), (78, 70), unpaid=0, needs_check=0)),
     "decrease": ("감소, 미납만 있음 (11월)",
-                 stats("2026-11-23", "2026-11-25", (60, 80), (58, 76), unpaid=2, needs_check=0)),
+                 stats("2026-11-23", "2026-11-25", (60, 80), (58, 76), unpaid=2, needs_check=0,
+                       last_minutes=120, fee=(210000, 480000),
+                       paid=(30, 52), free=(26, 24), average=(7000, 9200))),
     "same": ("지난주와 같음, 확인 필요만 있음 (11월)",
-             stats("2026-11-23", "2026-11-25", (70, 70), (65, 65), unpaid=0, needs_check=4)),
+             stats("2026-11-23", "2026-11-25", (70, 70), (65, 65), unpaid=0, needs_check=4,
+                   last_minutes=95, fee=(300000, 300000),
+                   paid=(40, 40), free=(25, 25), average=(7500, 7500))),
     "first_week": ("지난주 기록 없음 (비교 불가)",
-                   stats("2026-11-02", "2026-11-04", (40, 0), (35, 0), unpaid=1, needs_check=1)),
+                   stats("2026-11-02", "2026-11-04", (40, 0), (35, 0), unpaid=1, needs_check=1,
+                         last_minutes=None, fee=(150000, 0),
+                         paid=(20, 0), free=(14, 0), average=(7500, 0))),
+    "old_check": ("이번 주 확인 필요는 0건, 지난주 이전 기록만 밀려 있음 (11월)",
+                  stats("2026-11-16", "2026-11-18", (80, 75), (78, 70), unpaid=0, needs_check=0,
+                        old_check=2, long_parked=3)),
     "holiday": ("둘째 주 월요일이 있는 주 (1월, 휴점 단정 금지 확인)",
                 stats("2027-01-11", "2027-01-13", (90, 85), (88, 80), unpaid=0, needs_check=0)),
     "year_end": ("연말 (12월 20일 이후)",
                  stats("2026-12-21", "2026-12-23", (150, 120), (140, 118), unpaid=3, needs_check=2)),
     "empty": ("이번 주 기록 0건 (LLM을 부르지 않아야 함)",
               stats("2026-11-30", "2026-11-30", (0, 50), (0, 48), unpaid=0, needs_check=0,
-                    peak_hour=None, avg_minutes=None)),
+                    peak_hour=None, avg_minutes=None, fee=(0, 400000),
+                    paid=(0, 30), free=(0, 18), average=(0, 8900))),
 }
 
 
@@ -92,8 +114,9 @@ CHECKS = {
     "congestion_level": "혼잡 단계 판단",
     "holiday_assert": "휴점 단정",
     "unknown_number": "집계에 없는 숫자 (Spring 검증 실패 → 재시도)",
-    "sentence_count": "문장 수 4~7 아님 (첫 문단 3 + 조치 1~4)",
-    "paragraph_count": "문단 2개 아님",
+    "sentence_count": "할 일 문장 수 1~4 아님",
+    "backlog_missing": "할 일에 확인 필요 전체 건수가 없음",
+    "paragraph_count": "문단 3개 아님 (현황, 눈여겨볼 점, 할 일)",
     "format_marks": "목록·굵은 글씨·제목 사용",
     "not_applicable_talk": "해당 없는 조치를 굳이 설명",
     "style_break": "'~입니다'체가 아닌 문장 (지시문 옮겨 적기 포함)",
@@ -128,20 +151,21 @@ def check(report, raw, rules):
     if missing:
         found["compare_missing"] = ", ".join(missing)
 
-    if "조치할 일은 없습니다" in report and (s.unpaidExits > 0 or s.needsCheck > 0 or cited):
+    needs_check = report_service.all_needs_check(s)
+    if "조치할 일은 없습니다" in report and (s.unpaidExits > 0 or needs_check > 0 or cited):
         found["no_action_contradiction"] = "조치 문장과 함께 나옴"
 
     causes = [w for w in CAUSE_WORDS if w in report]
     if causes:
         found["cause_guess"] = ", ".join(causes)
 
-    need_rules = (["42"] if s.unpaidExits > 0 else []) + (["101"] if s.needsCheck > 0 else [])
+    need_rules = (["42"] if s.unpaidExits > 0 else []) + (["101"] if needs_check > 0 else [])
     if [a for a in need_rules if a not in cited]:
         found["required_rule_missing"] = ", ".join(f"제{a}조" for a in need_rules if a not in cited)
 
     # 검색되지 않은 조항, 또는 숫자가 0인데 언급한 조항
     unrelated = (cited - retrieved) | ({"42"} & cited if s.unpaidExits == 0 else set()) \
-        | ({"101"} & cited if s.needsCheck == 0 else set())
+        | ({"101"} & cited if needs_check == 0 else set())
     if unrelated:
         found["unrelated_rule"] = ", ".join(f"제{a}조" for a in sorted(unrelated, key=int))
 
@@ -158,12 +182,17 @@ def check(report, raw, rules):
     if unknown:
         found["unknown_number"] = ", ".join(sorted(unknown, key=float))
 
-    sentences = len(re.findall(r"[.!?](?=\s|$)", report))  # "합니다(제42조)."처럼 괄호 뒤에 끝나는 문장도 센다
-    if not 4 <= sentences <= 7:
+    actions = report.split("\n\n", 2)[-1]  # 앞의 두 문단은 코드가 만들므로 AI가 쓴 마지막 문단만 센다
+    sentences = len(re.findall(r"[.!?](?=\s|$)", actions))  # "합니다(제42조)."처럼 괄호 뒤에 끝나는 문장도 센다
+    if not 1 <= sentences <= 4:
         found["sentence_count"] = f"{sentences}문장"
 
+    # 할 일에는 이번 주 건수가 아니라 밀린 기록까지 더한 전체 건수를 써야 한다
+    if needs_check > 0 and str(needs_check) not in re.findall(r"(\d+)건", actions):
+        found["backlog_missing"] = f"전체 {needs_check}건"
+
     paragraphs = len([p for p in re.split(r"\n\s*\n", report.strip()) if p.strip()])
-    if paragraphs != 2:
+    if paragraphs != 3:
         found["paragraph_count"] = f"{paragraphs}문단"
 
     marks = [m for m in FORMAT_MARKS if m in report] + (["- 목록"] if re.search(r"^\s*[-*]\s", report, re.M) else [])
