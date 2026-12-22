@@ -91,6 +91,8 @@ CASES = {
                 stats("2027-01-11", "2027-01-13", (90, 85), (88, 80), unpaid=0, needs_check=0)),
     "year_end": ("연말 (12월 20일 이후)",
                  stats("2026-12-21", "2026-12-23", (150, 120), (140, 118), unpaid=3, needs_check=2)),
+    "year_end_quiet": ("연말인데 미납·확인 필요 0 (연말 조항만 써야 함)",
+                       stats("2026-12-28", "2026-12-30", (90, 85), (88, 80), unpaid=0, needs_check=0)),
     "empty": ("이번 주 기록 0건 (LLM을 부르지 않아야 함)",
               stats("2026-11-30", "2026-11-30", (0, 50), (0, 48), unpaid=0, needs_check=0,
                     peak_hour=None, avg_minutes=None, fee=(0, 400000),
@@ -109,8 +111,9 @@ CHECKS = {
     "compare_missing": "지난주 비교(대수·%) 누락",
     "no_action_contradiction": "조치를 쓰고도 '조치할 일 없음'",
     "cause_guess": "원인 추측",
-    "required_rule_missing": "필수 조항 누락 (미납→제42조, 확인 필요→제101조)",
+    "required_rule_missing": "필수 조항 누락 (미납→제42조, 확인 필요→제101조, 연말→제98조·제10조)",
     "unrelated_rule": "해당 없는 조항 언급",
+    "extension_wording": "운영시간 연장을 의무로 쓰거나 세일 기간까지 베껴 씀 (제10조)",
     "congestion_level": "혼잡 단계 판단",
     "holiday_assert": "휴점 단정",
     "unknown_number": "집계에 없는 숫자 (Spring 검증 실패 → 재시도)",
@@ -160,6 +163,8 @@ def check(report, raw, rules):
         found["cause_guess"] = ", ".join(causes)
 
     need_rules = (["42"] if s.unpaidExits > 0 else []) + (["101"] if needs_check > 0 else [])
+    if s.to.month == 12 and s.to.day >= 20:
+        need_rules += ["98", "10"]
     if [a for a in need_rules if a not in cited]:
         found["required_rule_missing"] = ", ".join(f"제{a}조" for a in need_rules if a not in cited)
 
@@ -168,6 +173,11 @@ def check(report, raw, rules):
         | ({"101"} & cited if needs_check == 0 else set())
     if unrelated:
         found["unrelated_rule"] = ", ".join(f"제{a}조" for a in sorted(unrelated, key=int))
+
+    # 제10조는 "연장할 수 있다"이므로 의무가 아니고, 세일 기간인지는 집계로 알 수 없다
+    extension = re.search(r"연장해야|세일", report)
+    if extension:
+        found["extension_wording"] = extension.group()
 
     if re.search(r"\d\s?단계", report):
         found["congestion_level"] = re.search(r".{0,15}\d\s?단계.{0,10}", report).group()

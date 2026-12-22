@@ -207,6 +207,11 @@ def points_text(stats):
 
 # [3] 검색어 고르기와 규정 검색 (R) ====================================================================================
 
+# 연말 시즌인지 (제10조에 적힌 12월 20일~31일, 날짜가 없는 제98조에도 같은 기준을 쓴다)
+def is_year_end(stats):
+    return stats.to.month == 12 and stats.to.day >= 20
+
+
 # 이번 주 상황에 맞는 검색어 고르기 (사람이 묻는 게 아니라 코드가 정한다)
 def choose_questions(stats):
     topics = [
@@ -214,8 +219,8 @@ def choose_questions(stats):
         (all_needs_check(stats) > 0, "번호판 수동 보정 방법"),
         # 혼잡도(제97조)는 점유율로 판단하는데 주간 숫자에 점유율이 없어서 검색하지 않는다
         (8 <= stats.start.day <= 14, "정기 휴점일 주차장 폐쇄"),  # 이번 주 월요일이 그 달의 둘째 주 월요일이라면?
-        (stats.to.month == 12, "방문객이 집중되는 시기"),
-        (stats.to.month == 12 and stats.to.day >= 20, "연말 운영시간 연장"),
+        (is_year_end(stats), "방문객이 집중되는 시기"),
+        (is_year_end(stats), "연말 운영시간 연장"),
     ]
     return [question for needed, question in topics if needed]
 
@@ -228,6 +233,18 @@ def find_rules(stats):
             if rule["score"] >= MIN_SCORE:
                 rules[rule["title"]] = rule # 제목이 같으면 덮어써서 중복을 없앰
     return list(rules.values())
+
+
+# 할 일에 꼭 써야 하는 조항 고르기 (AI에게 판단을 맡기면 빠뜨릴 때가 있어서 코드가 정한다)
+def must_write(stats, rules):
+    needed = {
+        "제42조": stats.unpaidExits > 0,
+        "제101조": all_needs_check(stats) > 0,
+        "제98조": is_year_end(stats),
+        "제10조": is_year_end(stats),
+    }
+    titles = [rule["title"].split()[0] for rule in rules]  # "제42조 미납 요금 및 …" → "제42조"
+    return [title for title in titles if needed.get(title)]  # 검색된 조항 중에서만 고른다
 
 # [4] 프롬프트 작성(A) ====================================================================================
 
@@ -250,8 +267,10 @@ PROMPT = ChatPromptTemplate.from_messages([
     - [운영 규정]을 그대로 베끼지 말고 이번 주 숫자와 연결해 아래 예시처럼 쓴다.
       예) 미정산 출차 ○대는 미납 차량으로 등록해야 합니다(제42조).
       예) 번호판 확인이 필요한 기록 ○건은 관리자 웹에서 원본 이미지를 확인해 수동 보정해야 합니다(제101조).
-    - 미정산 출차가 1대 이상이면 제42조를, 번호판 확인이 필요한 기록이 1건 이상이면 제101조를 반드시 쓴다.
-    - 나머지 규정은 이번 주에 해당할 때만 쓴다.
+      예) 연말 시즌이므로 특별 교통 대책반을 가동해야 합니다(제98조).
+      예) 연말 시즌이므로 지점장 승인을 받아 주차장 운영시간 연장을 검토해야 합니다(제10조).
+    - [반드시 쓸 조항]에 있는 조항은 하나도 빼지 말고, 조항마다 한 문장씩 쓴다.
+    - [반드시 쓸 조항]에 없는 규정은 이번 주에 해당할 때만 쓴다.
     - 0대, 0건인 항목과 해당하지 않는 규정은 아예 말하지 않는다.
     - 쓸 조치가 하나도 없으면 '이번 주에 따로 조치할 일은 없습니다.' 한 문장만 쓴다. 조치를 하나라도 썼으면 이 문장은 쓰지 않는다.
 
@@ -265,7 +284,10 @@ PROMPT = ChatPromptTemplate.from_messages([
 {stats}
 
 [운영 규정]
-{rules}"""),
+{rules}
+
+[반드시 쓸 조항]
+{must}"""),
 ])
 
 # [5] Gemini 호출 (G) ====================================================================================
@@ -290,7 +312,8 @@ def create_report(stats):
     if rules:
         rules_text = "\n".join(f"- {rule['title']}: {rule['content']}" for rule in rules)
         chain = PROMPT | get_llm() | StrOutputParser()
-        actions = chain.invoke({"stats": stats_text(stats), "rules": rules_text}).strip()
+        must_text = ", ".join(must_write(stats, rules)) or "없음"
+        actions = chain.invoke({"stats": stats_text(stats), "rules": rules_text, "must": must_text}).strip()
     else:
         actions = NO_ACTION  # 연결할 규정이 없으면 할 일도 없으니 LLM을 부르지 않는다
 
