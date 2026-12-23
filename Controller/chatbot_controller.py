@@ -5,12 +5,21 @@
     app.include_router(chatbot_router)      # create_app() 안, 다른 include_router 옆
 """
 
-from fastapi import APIRouter
+import base64, binascii, hmac, os
+from fastapi import APIRouter, Header, HTTPException
 router = APIRouter(prefix="/chatbot", tags=["챗봇 - 관리자 자동화 / 사용자 답변"])
 from Service.chatbot_service import (
     ingest_doc, search_chunks,
-    user_chat,
-    admin_chat, admin_delete, admin_history )
+    user_chat, user_delete, user_history, user_delete_message, user_rooms, USER_THREAD,
+    admin_chat, admin_delete, admin_history, admin_note )
+
+
+def check_internal_key( key ) :
+    expected = os.environ.get("CHATBOT_INTERNAL_KEY", "")
+    if not expected :
+        raise HTTPException( status_code=503 , detail="CHATBOT_INTERNAL_KEY 가 설정되지 않았습니다." )
+    if not key or not hmac.compare_digest( key , expected ) :
+        raise HTTPException( status_code=403 , detail="허용되지 않은 호출입니다. 차곡 앱·관리자 웹(Spring)을 통해 이용해 주세요." )
 
 
 # ---------------- 공통 : 참고 자료 ----------------
@@ -29,12 +38,67 @@ async def search( body: dict ) :
     return {'질문':contents,'결과':results}
 
 
-# ---------------- 사용자 : 답변만 ----------------
+# ---------------- 사용자 : 대화 / 대화방 조회·삭제 / 특정 질문 삭제 / 보관함 ----------------
+# ★ 회원 API 도 Spring 중계(/chatbot/user, 회원 로그인 확인)를 통해서만 호출합니다.
+#   - X-Chatbot-Key 헤더 : .env 의 CHATBOT_INTERNAL_KEY 와 같아야 함
+#   - thread_id          : Spring 이 로그인한 회원 ID 와 대화방 번호로 정함 (member-회원ID-방번호). 다른 형식은 거부
 
-# POST /chatbot/user   body: {"contents": "질문"}
+def user_thread(thread_id, x_chatbot_key):
+    check_internal_key(x_chatbot_key)
+    if not USER_THREAD.fullmatch(thread_id or ""):
+        raise HTTPException(400, "회원 대화 ID 형식이 올바르지 않습니다.")
+
+# POST /chatbot/user?thread_id=member-1-abc123   body: {"contents": "질문",
+#     "parking": [{"지점": "판교점", "상태": "운영 중", "이용가능빈자리": 12, "층별": [...]}] (선택),
+#     "member": {"이름": "홍길동", "등급": "VIP", "차량": [...], "주차중": [...]} (선택, 본인 정보)}
 @router.post("/user")
-async def user( body: dict ) :
-    return user_chat( body['contents'] )
+def user(body: dict, thread_id: str, x_chatbot_key: str | None = Header(None)):
+    user_thread(thread_id, x_chatbot_key)
+    contents = str(body.get("contents") or "").strip()
+    if not contents or len(contents) > 1000:
+        raise HTTPException(400, "질문은 1~1000자로 입력해 주세요.")
+    # parking : Spring 이 질문할 때마다 집계한 지점·층·구역별 실시간 주차면 현황 (회원 정보 없음)
+    parking = body.get("parking") or []
+    if not isinstance(parking, list) or len(parking) > 100 or any(
+            not isinstance(item, dict) or not isinstance(item.get("지점"), str) for item in parking):
+        raise HTTPException(400, "주차 현황 형식이 올바르지 않습니다.")
+    member = body.get("member") or {}
+    if not isinstance(member, dict) or not isinstance(member.get("차량", []), list) \
+            or not isinstance(member.get("주차중", []), list) or len(member.get("차량", [])) > 50:
+        raise HTTPException(400, "회원 정보 형식이 올바르지 않습니다.")
+    try:
+        return user_chat(contents, thread_id, parking, member)
+    except Exception as error: # Gemini 호출 실패 등 — 원인 종류만 알려주고 성공처럼 응답하지 않는다.
+        raise HTTPException(status_code=500, detail=f"챗봇 처리 중 오류가 발생했습니다 ({type(error).__name__}).")
+
+# GET /chatbot/user?thread_id=member-1-abc123   (대화방 하나의 대화기록 전체 조회)
+@router.get("/user")
+def user_list(thread_id: str, x_chatbot_key: str | None = Header(None)):
+    user_thread(thread_id, x_chatbot_key)
+    return user_history(thread_id)
+
+# DELETE /chatbot/user?thread_id=member-1-abc123   (대화방 전체 삭제)
+@router.delete("/user")
+def user_remove(thread_id: str, x_chatbot_key: str | None = Header(None)):
+    user_thread(thread_id, x_chatbot_key)
+    return user_delete(thread_id)
+
+# DELETE /chatbot/user/message?thread_id=member-1-abc123&message_id=...   (특정 질문과 그 답변만 삭제)
+@router.delete("/user/message")
+def user_remove_message(thread_id: str, message_id: str, x_chatbot_key: str | None = Header(None)):
+    user_thread(thread_id, x_chatbot_key)
+    try:
+        return user_delete_message(thread_id, message_id)
+    except LookupError as error:
+        raise HTTPException(404, str(error))
+
+# GET /chatbot/user/rooms?member_id=1   (보관함: 회원의 대화방 목록, 최근 순)
+@router.get("/user/rooms")
+def user_room_list(member_id: int, x_chatbot_key: str | None = Header(None)):
+    check_internal_key(x_chatbot_key)
+    if member_id <= 0:
+        raise HTTPException(400, "회원 ID 가 올바르지 않습니다.")
+    return user_rooms(member_id)
 
 
 # ---------------- 관리자 : CRUD 업무 자동화 ----------------
@@ -43,17 +107,6 @@ async def user( body: dict ) :
 #   - thread_id          : Spring 이 로그인한 관리자 ID 로 정함 (admin-관리자ID)
 #   - Authorization      : 관리자 JWT. 도구가 Spring 기존 API 를 같은 권한으로 호출할 때만 사용
 #   (동기 함수로 두어 FastAPI 가 스레드에서 실행 → Gemini 응답을 기다리는 동안 다른 요청을 막지 않음)
-import base64, binascii, hmac, os
-from fastapi import Header, HTTPException
-from Service.chatbot_service import admin_note
-
-def check_internal_key( key ) :
-    expected = os.environ.get("CHATBOT_INTERNAL_KEY", "")
-    if not expected :
-        raise HTTPException( status_code=503 , detail="CHATBOT_INTERNAL_KEY 가 설정되지 않았습니다." )
-    if not key or not hmac.compare_digest( key , expected ) :
-        raise HTTPException( status_code=403 , detail="허용되지 않은 호출입니다. 관리자 웹(Spring)을 통해 이용해 주세요." )
-
 def bearer_token( authorization ) :
     if authorization and authorization.lower().startswith("bearer ") :
         return authorization[7:].strip()
