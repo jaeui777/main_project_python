@@ -1,4 +1,5 @@
-# ~~ 번호판 샘플 영상은 포함하고 팀원용 chagokdata 묶음은 Git에서 제외한다.
+.gitignore
+
 # 가상환경
 .venv/
 venv/
@@ -18,11 +19,9 @@ runs/
 /chagokdata/
 
 *wook\ignore
-*gitignore
 *.pth
 *.onnx
 *.onnx.data
-
 # 영상 (용량 큼)
 *.mp4
 *.mov
@@ -39,6 +38,9 @@ runs/
 
 # # DB 비밀번호와 주간 리포트 생성 모델 담은 파일
 # .env
+<<<<<<< HEAD
 
 # 주간 리포트 평가 결과 (tools/report/eval_report.py)
 /tools/report/results/
+=======
+>>>>>>> 243d8cd66d5cdd998fd06f695e0b83a0f0db02b0
