@@ -270,7 +270,7 @@ def valid_vehicle(size, center, width, height):
     )
 
 
-def detect(img, key, model):
+def detect(img, key, model, *, conf_threshold=None, include_masks=True):
     """사진 → (확신도 통과 후보 수, [Detection, ...] 원본좌표)"""
     height, width = img.shape[:2]  # 원본 크기
     padded, scale, left, top, resized_w, resized_h = letterbox(img, model.size)  # 정사각형으로 맞추기
@@ -287,7 +287,8 @@ def detect(img, key, model):
         class_ids = class_scores.argmax(axis=1)
         scores = class_scores.max(axis=1)
 
-    conf = SLOT_CONF if key == "slot" else CAR_CONF
+    default_conf = SLOT_CONF if key == "slot" else CAR_CONF
+    conf = default_conf if conf_threshold is None else float(conf_threshold)
     valid = (np.isfinite(rows).all(axis=1) & (scores >= conf) & (scores <= 1)
              & (class_ids >= 0) & (class_ids < num_classes) & (class_ids == np.floor(class_ids)))
     rows, scores, class_ids = rows[valid], scores[valid], class_ids[valid].astype(int)
@@ -343,7 +344,7 @@ def detect(img, key, model):
         if cv2.contourArea(points) <= 0:
             continue
         contour = None
-        if proto is not None:  # 세그멘테이션이면 마스크 외곽선
+        if proto is not None and include_masks:  # 세그멘테이션이면 마스크 외곽선
             offset = 6 if model.processed else 4 + num_classes
             contour = mask_contour(rows[i, offset:], proto, box, model.size, (left, top, resized_w, resized_h))
             if contour is not None:

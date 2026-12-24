@@ -21,6 +21,7 @@ from Controller.parking_controller import router as parking_router
 from Controller.plate_controller import router as plate_router
 from Controller.plate_scan_controller import router as plate_scan_router
 from Controller.vehicle_parking_match_controller import router as vehicle_parking_match_router
+from Controller.wook_analysis_controller_v2 import router as wook_analysis_v2_router
 from Controller.report_controller import router as report_router
 from Service.server_config import TEAM_HOST, TEAM_PORT
 
@@ -42,6 +43,7 @@ def create_app(*, hoonseok_only: bool = False) -> FastAPI:
         app.include_router(plate_router)
         app.include_router(plate_scan_router)
         app.include_router(vehicle_parking_match_router)
+        app.include_router(wook_analysis_v2_router)
         # 챗봇 요청은 /chatbot 아래에서 처리한다. (관리자 자동화 / 사용자 답변)
         app.include_router(chatbot_router)
         # AI 주간 리포트 요청은 /report 아래에서 처리한다.
