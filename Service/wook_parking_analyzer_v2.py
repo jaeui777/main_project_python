@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from math import dist, isfinite
+from math import dist, hypot, isfinite
 from threading import Lock
 import time
 from typing import Any, BinaryIO, Literal
@@ -22,9 +22,11 @@ from Service.wook_analysis_service_v2 import (
     VehicleBoxDetection,
     _clamp_float,
     _clamp_int,
+    build_confidence_payload,
     get_slot_model,
     model_device_info_from_session,
     parse_json_object,
+    sanitize_confidence_score,
 )
 
 ParkingStatus = Literal["NOT_PARKED", "PARKED", "WRONG_PARKING"]
@@ -103,6 +105,54 @@ def get_parking_vehicle_detector() -> tuple[CarSegVehicleDetector, bool]:
         return _parking_car_seg_cache, True
 
 
+DEFAULT_VEHICLE_RETENTION_SEC = 1.20
+MIN_LOW_LEVEL_RETENTION_SEC = 0.30
+MAX_LOW_LEVEL_RETENTION_SEC = 5.00
+
+
+def _validate_retention_float(
+    options: dict[str, Any],
+    key: str,
+    default: float,
+    lo: float = MIN_LOW_LEVEL_RETENTION_SEC,
+    hi: float = MAX_LOW_LEVEL_RETENTION_SEC,
+) -> float:
+    value = options.get(key, default)
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        raise V2AnalysisError(
+            stage="request",
+            code="INVALID_OPTIONS",
+            message=f"options.{key}는 숫자여야 합니다.",
+            fatal=True,
+        )
+    try:
+        num = float(value)
+    except (TypeError, ValueError) as exc:
+        raise V2AnalysisError(
+            stage="request",
+            code="INVALID_OPTIONS",
+            message=f"options.{key}는 숫자여야 합니다.",
+            fatal=True,
+        ) from exc
+    if not isfinite(num):
+        raise V2AnalysisError(
+            stage="request",
+            code="INVALID_OPTIONS",
+            message=f"options.{key}는 유한한 숫자여야 합니다.",
+            fatal=True,
+        )
+    if num < lo or num > hi:
+        raise V2AnalysisError(
+            stage="request",
+            code="INVALID_OPTIONS",
+            message=f"options.{key}는 {lo}~{hi} 범위여야 합니다.",
+            fatal=True,
+        )
+    return num
+
+
 # =====================================================================
 # 주차 옵션 및 컨텍스트 검증
 # =====================================================================
@@ -114,9 +164,9 @@ class ParkingOptionsV2:
     parking_confirm_sec: float = 2.00
     leave_confirm_sec: float = 0.80
     lost_grace_sec: float = 0.40
-    relink_limit_sec: float = 1.20
+    relink_limit_sec: float = DEFAULT_VEHICLE_RETENTION_SEC
     candidate_expire_sec: float = 0.40
-    track_buffer_sec: float = 1.20
+    track_buffer_sec: float = DEFAULT_VEHICLE_RETENTION_SEC
     move_px: float = 12.0
     min_overlap: float = hoonseok_service.MIN_OVERLAP
     two_slot_overlap: float = hoonseok_service.TWO_SLOT_OVERLAP
@@ -141,9 +191,9 @@ class ParkingOptionsV2:
             parking_confirm_sec=_clamp_float(data, confirm_key, cls.parking_confirm_sec, 0.40, 10.0),
             leave_confirm_sec=_clamp_float(data, "leave_confirm_sec", cls.leave_confirm_sec, 0.20, 5.0),
             lost_grace_sec=_clamp_float(data, "lost_grace_sec", cls.lost_grace_sec, 0.10, 3.0),
-            relink_limit_sec=_clamp_float(data, "relink_limit_sec", cls.relink_limit_sec, 0.30, 5.0),
+            relink_limit_sec=_validate_retention_float(data, "relink_limit_sec", cls.relink_limit_sec),
             candidate_expire_sec=_clamp_float(data, "candidate_expire_sec", cls.candidate_expire_sec, 0.10, 3.0),
-            track_buffer_sec=_clamp_float(data, "track_buffer_sec", cls.track_buffer_sec, 0.30, 5.0),
+            track_buffer_sec=_validate_retention_float(data, "track_buffer_sec", cls.track_buffer_sec),
             move_px=_clamp_float(data, "move_px", cls.move_px, 2.0, 80.0),
             min_overlap=_clamp_float(data, "min_overlap", cls.min_overlap, 0.03, 0.50),
             two_slot_overlap=_clamp_float(data, "two_slot_overlap", cls.two_slot_overlap, 0.10, 0.50),
@@ -936,6 +986,10 @@ def _box_center(box: Box) -> Point:
     return ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
 
 
+def _box_area(box: Box) -> float:
+    return max(0.0, box[2] - box[0]) * max(0.0, box[3] - box[1])
+
+
 @dataclass
 class _TrackedVehicleV2:
     analysis_vehicle_id: str
@@ -946,6 +1000,7 @@ class _TrackedVehicleV2:
     last_box: Box
     linked_track_ids: list[int] = field(default_factory=list)
     observed_sec: float = 0.0
+    velocity_px_per_sec: Point = (0.0, 0.0)
     entry_order: int | None = None
     entered_emitted: bool = False
     missing_since: float | None = None
@@ -959,6 +1014,11 @@ class _TrackedVehicleV2:
     confirmed_seat_ids: tuple[int, ...] = ()
     version: int = 0
     parking_state_dirty: bool = False
+    last_detection_score: float | None = None
+    qualified_detection_score: float | None = None
+    entered_detection_score: float | None = None
+    confirmed_detection_score: float | None = None
+    emitted_parking_detection_score: float | None = None
 
 
 def _evaluate_vehicle_overlaps(
@@ -1110,6 +1170,7 @@ def _relink_vehicle_candidates(
     opts: ParkingOptionsV2,
 ) -> list[str]:
     center = _box_center(box)
+    cand_area = _box_area(box)
     short: list[str] = []
     long_match: list[str] = []
     for vid, veh in lost_vehicles.items():
@@ -1120,14 +1181,35 @@ def _relink_vehicle_candidates(
         if gap > opts.relink_limit_sec + EPS:
             continue
         ox1, oy1, ox2, oy2 = veh.last_box
-        scale = max(ox2 - ox1, oy2 - oy1)
+        scale = max(1.0, max(ox2 - ox1, oy2 - oy1))
+        old_area = _box_area(veh.last_box)
+        if old_area > 0.0 and cand_area > 0.0:
+            area_ratio = cand_area / old_area
+            if area_ratio < 0.50 or area_ratio > 2.00:
+                continue
+
+        old_center = _box_center(veh.last_box)
+        dx = center[0] - old_center[0]
+        dy = center[1] - old_center[1]
+        d = hypot(dx, dy)
         iou = _box_iou(box, veh.last_box)
-        d = dist(center, _box_center(veh.last_box))
+
+        vx, vy = veh.velocity_px_per_sec
+        speed = hypot(vx, vy)
+        if speed >= max(opts.move_px * 1.5, 0.15 * scale) and d > opts.move_px:
+            cos_sim = (vx * dx + vy * dy) / (speed * d)
+            if cos_sim < -0.20:
+                continue
+
         if gap <= opts.lost_grace_sec + EPS:
             if d <= max(opts.move_px, 0.35 * scale) and iou >= 0.25:
                 short.append(vid)
-        elif iou >= 0.60:
-            long_match.append(vid)
+        else:
+            # 유지 시간이 길더라도 빠르게 이동하던 차량의 이전 자리에 새 차량이 들어오는 경우를 합치지 않는다.
+            if speed >= max(opts.move_px * 2.0, 0.25 * scale):
+                continue
+            if iou >= 0.60 and d <= max(opts.move_px * 1.5, 0.25 * scale):
+                long_match.append(vid)
     return short or long_match
 
 
@@ -1390,6 +1472,7 @@ def _run_parking_loop(
         parking_event_count += 1
         if first_parking_elapsed_ms is None:
             first_parking_elapsed_ms = (time.perf_counter() - total_start) * 1000.0
+        veh.emitted_parking_detection_score = veh.confirmed_detection_score
         seat_ids = list(veh.confirmed_seat_ids)
         seat_nos = [seat_no_by_id[sid] for sid in seat_ids if sid in seat_no_by_id]
         emitter.emit(
@@ -1400,6 +1483,9 @@ def _run_parking_loop(
                 "parking_status": veh.confirmed_status,
                 "seat_ids": seat_ids,
                 "seat_nos": seat_nos,
+                "confidence": build_confidence_payload(
+                    vehicle_detection=veh.emitted_parking_detection_score,
+                ),
             },
             video_time_sec=round(at_sec, 3),
         )
@@ -1417,6 +1503,8 @@ def _run_parking_loop(
                 veh.entered_emitted = True
                 if first_vehicle_elapsed_ms is None:
                     first_vehicle_elapsed_ms = (time.perf_counter() - total_start) * 1000.0
+                entry_score = veh.last_detection_score if veh.missing_since is None else veh.qualified_detection_score
+                veh.entered_detection_score = sanitize_confidence_score(entry_score)
                 emitter.emit(
                     "vehicle_entered",
                     {
@@ -1425,6 +1513,9 @@ def _run_parking_loop(
                         "initial_track_id": veh.initial_track_id,
                         "first_seen_sec": round(veh.first_seen_sec, 3),
                         "observed_sec": round(veh.observed_sec, 3),
+                        "confidence": build_confidence_payload(
+                            vehicle_detection=veh.entered_detection_score,
+                        ),
                     },
                     video_time_sec=round(at_sec, 3),
                 )
@@ -1473,6 +1564,7 @@ def _run_parking_loop(
             "cold_model_load": cold_model_load,
             "layout_reused": layout_reused,
             "execution_devices": execution_devices,
+            "options": opts.to_dict(),
             "video": {
                 "fps": round(fps, 3),
                 "width": frame_width,
@@ -1541,6 +1633,9 @@ def _run_parking_loop(
             prev_ts = cur_ts
             yield next_frame, cur_ts
 
+    # 분석 시작 시 세션별 유효 옵션을 포함한 초기 metrics를 발행한다.
+    emitter.emit("metrics", build_metrics_payload(0.0), video_time_sec=0.0)
+
     for frame, ts_sec in iter_frames():
         emitter.checkpoint()
         frames_read += 1
@@ -1589,7 +1684,8 @@ def _run_parking_loop(
         relink_counts = Counter(vid for cands in relink_map.values() for vid in cands)
 
         currently_seen_vids: set[str] = set()
-        for tid, box, _, start_sec in sorted(representatives, key=lambda item: (item[3], item[0])):
+        for tid, box, score, start_sec in sorted(representatives, key=lambda item: (item[3], item[0])):
+            det_score = sanitize_confidence_score(score)
             vid = track_to_vehicle.get(tid)
             if vid is None:
                 cands = relink_map.get(tid, [])
@@ -1610,6 +1706,7 @@ def _run_parking_loop(
                         observed_sec=max(0.0, video_time_sec - start_sec),
                         anchor_center=_box_center(box),
                         still_since=video_time_sec,
+                        last_detection_score=det_score,
                     )
 
             veh = vehicles[vid]
@@ -1628,7 +1725,15 @@ def _run_parking_loop(
                     veh.still_since = video_time_sec
                 veh.missing_since = None
             elif veh.last_seen_sec < video_time_sec:
-                veh.observed_sec += max(0.0, min(video_time_sec - veh.last_seen_sec, max(step_dt, opts.track_interval_sec) * 2.0))
+                dt_obs = video_time_sec - veh.last_seen_sec
+                veh.observed_sec += max(0.0, min(dt_obs, max(step_dt, opts.track_interval_sec) * 2.0))
+                if dt_obs > EPS:
+                    prev_c = _box_center(veh.last_box)
+                    cur_c = _box_center(box)
+                    inst_vx = (cur_c[0] - prev_c[0]) / dt_obs
+                    inst_vy = (cur_c[1] - prev_c[1]) / dt_obs
+                    old_vx, old_vy = veh.velocity_px_per_sec
+                    veh.velocity_px_per_sec = (0.5 * old_vx + 0.5 * inst_vx, 0.5 * old_vy + 0.5 * inst_vy)
 
             if tid != veh.current_track_id:
                 veh.current_track_id = tid
@@ -1636,6 +1741,9 @@ def _run_parking_loop(
                     veh.linked_track_ids.append(tid)
             veh.last_seen_sec = video_time_sec
             veh.last_box = box
+            veh.last_detection_score = det_score
+            if veh.qualified_detection_score is None and veh.observed_sec >= opts.entry_confirm_sec - EPS:
+                veh.qualified_detection_score = det_score
 
         for vid, veh in vehicles.items():
             if vid not in currently_seen_vids and veh.missing_since is None:
@@ -1676,8 +1784,10 @@ def _run_parking_loop(
                     slot_states=slot_states,
                 )
                 changed = _update_vehicle_parking_state(veh, cand_status, cand_seats, video_time_sec, opts)
-                if changed and veh.entered_emitted:
-                    emit_parking_change(veh, video_time_sec)
+                if changed:
+                    veh.confirmed_detection_score = veh.last_detection_score
+                    if veh.entered_emitted:
+                        emit_parking_change(veh, video_time_sec)
             parking_eval_sec += time.perf_counter() - t_pe
 
         if video_time_sec - last_metrics_sec >= opts.metrics_interval_sec - EPS:
@@ -1711,6 +1821,11 @@ def _run_parking_loop(
                     "parking_status": v.confirmed_status,
                     "seat_ids": list(v.confirmed_seat_ids),
                     "seat_nos": [seat_no_by_id[sid] for sid in v.confirmed_seat_ids if sid in seat_no_by_id],
+                    "confidence": build_confidence_payload(
+                        vehicle_detection=(
+                            v.emitted_parking_detection_score if v.version > 0 else v.entered_detection_score
+                        ),
+                    ),
                 }
                 for v in entered_vehicles
             ],

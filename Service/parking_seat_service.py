@@ -69,13 +69,20 @@ def scored_parking_contours(result, task: str):
     return zip(boxes.conf.cpu().tolist(), contours)
 
 
-def detect_row(model, image: np.ndarray, start_x: int, stop_x: int) -> list[np.ndarray]:
+def _select_row_candidates(
+    model,
+    image: np.ndarray,
+    start_x: int,
+    stop_x: int,
+    *,
+    classes: list[int] | None = None,
+) -> list[tuple[float, float, float, np.ndarray]]:
     height, width = image.shape[:2]
     result = model.predict(
         image[:, start_x:stop_x],
         imgsz=PARKING_IMAGE_SIZE,
         conf=0.35,
-        classes=[0],
+        classes=[0] if classes is None else classes,
         device="cpu",
         verbose=False,
     )[0]
@@ -86,7 +93,7 @@ def detect_row(model, image: np.ndarray, start_x: int, stop_x: int) -> list[np.n
     selected = []
     # 반쪽 화면 좌표를 원본에 맞춘 뒤 중앙 통로, 하단 및 중복 검출을 거른다.
 
-    for _, contour in sorted(scored, key=lambda item: item[0], reverse=True):
+    for conf, contour in sorted(scored, key=lambda item: item[0], reverse=True):
         if len(contour) < 3:
             continue
 
@@ -106,14 +113,18 @@ def detect_row(model, image: np.ndarray, start_x: int, stop_x: int) -> list[np.n
         duplicate = any(
             cv2.intersectConvexConvex(polygon, existing)[0]
             >= DUPLICATE_OVERLAP * min(area, existing_area)
-            for _, existing_area, existing in selected
+            for _, existing_area, _, existing in selected
         )
         if not duplicate:
-            selected.append((y, area, polygon))
+            selected.append((y, area, float(conf), polygon))
 
+    return selected
+
+
+def detect_row(model, image: np.ndarray, start_x: int, stop_x: int) -> list[np.ndarray]:
     # 신뢰도 상위 주차면에 대해 영상 아래쪽부터 순서대로 번호를 부여한다.
-    selected = selected[:MAX_BAYS_PER_SIDE]
-    return [polygon for _, _, polygon in sorted(selected, key=lambda bay: bay[0], reverse=True)]
+    selected = _select_row_candidates(model, image, start_x, stop_x)[:MAX_BAYS_PER_SIDE]
+    return [polygon for _, _, _, polygon in sorted(selected, key=lambda bay: bay[0], reverse=True)]
 
 
 def detect_parking_spaces_bytes(image_bytes: bytes, model_path: Path = DEFAULT_MODEL) -> dict:
@@ -157,6 +168,56 @@ def detect_parking_spaces_bytes(image_bytes: bytes, model_path: Path = DEFAULT_M
                 "polygon": np.rint(polygon.reshape(-1, 2)).astype(int).tolist(),
             }
             for bay_id, polygon in enumerate(rows[side], start=first_id)
+        ]
+    return result
+
+
+def detect_parking_spaces_image_detailed(
+    image: np.ndarray,
+    model_path: Path = DEFAULT_MODEL,
+) -> dict:
+    """디코딩된 BGR 이미지에서 좌우 주차면, 실제 신뢰도, 상한 적용 전 후보 개수를 반환한다."""
+    if image is None or getattr(image, "ndim", 0) < 2:
+        raise ValueError(_IMAGE_ERROR)
+    height, width = image.shape[:2]
+    if width < 2:
+        raise ValueError("Image is too narrow to split into parking rows.")
+    midpoint = width // 2
+    for row_width in (midpoint, width - midpoint):
+        scale = PARKING_IMAGE_SIZE / max(height, row_width)
+        if round(min(height, row_width) * scale) == 0:
+            raise ValueError("이미지 가로·세로 비율이 너무 극단적이에요. 주차면이 보이는 일반 사진을 올려 주세요.")
+
+    with _MODEL_LOCK:
+        model = get_model(model_path)
+        classes = [0, 1] if getattr(model, "task", None) == "detect" else [0]
+        raw_rows = {
+            "left": _select_row_candidates(model, image, 0, midpoint, classes=classes),
+            "right": _select_row_candidates(model, image, midpoint, width, classes=classes),
+        }
+
+    result = {
+        "image_size": {"width": width, "height": height},
+        "max_bays_per_side": MAX_BAYS_PER_SIDE,
+        "detected_counts": {
+            "left": len(raw_rows["left"]),
+            "right": len(raw_rows["right"]),
+        },
+    }
+    for side, first_id in (("left", 1), ("right", MAX_BAYS_PER_SIDE + 1)):
+        limited = raw_rows[side][:MAX_BAYS_PER_SIDE]
+        ordered = sorted(
+            limited,
+            key=lambda bay: (-bay[0], float(bay[3].reshape(-1, 2)[:, 0].mean()), -bay[2]),
+        )
+        result[side] = [
+            {
+                "id": bay_id,
+                "available": True,
+                "confidence": conf,
+                "polygon": np.rint(polygon.reshape(-1, 2)).astype(int).tolist(),
+            }
+            for bay_id, (_, _, conf, polygon) in enumerate(ordered, start=first_id)
         ]
     return result
 

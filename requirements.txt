@@ -4,6 +4,7 @@ python-multipart
 pydantic>=2
 numpy
 opencv-python
+av
 Pillow
 onnx
 onnxruntime

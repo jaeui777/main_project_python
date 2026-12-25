@@ -114,6 +114,7 @@ class WookAnalysisStreamV2(StreamingResponse):
         source: SourceType,
         session_id: str,
         worker: Callable[[StreamEmitter], None],
+        upload_file: UploadFile | None = None,
     ) -> None:
         super().__init__(
             (),
@@ -125,6 +126,7 @@ class WookAnalysisStreamV2(StreamingResponse):
         self.source = source
         self.session_id = session_id
         self.worker = worker
+        self._upload_file = upload_file
 
     def _run(self, emitter: _V2StreamEmitter) -> None:
         adapter = WookStreamAdapterV2(source=self.source, sink=emitter)
@@ -166,37 +168,41 @@ class WookAnalysisStreamV2(StreamingResponse):
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         stopped = Event()
-        async with create_task_group() as tasks:
-            async def listen_for_disconnect() -> None:
-                try:
-                    while (await receive())["type"] != "http.disconnect":
+        try:
+            async with create_task_group() as tasks:
+                async def listen_for_disconnect() -> None:
+                    try:
+                        while (await receive())["type"] != "http.disconnect":
+                            pass
+                    except (OSError, ClosedResourceError, BrokenResourceError):
                         pass
-                except (OSError, ClosedResourceError, BrokenResourceError):
-                    pass
-                stopped.set()
-                tasks.cancel_scope.cancel()
-
-            async def deliver(message: Message) -> None:
-                try:
-                    await send(message)
-                except (OSError, ClosedResourceError, BrokenResourceError) as exc:
                     stopped.set()
-                    raise _Disconnected from exc
-                await checkpoint()
+                    tasks.cancel_scope.cancel()
 
-            tasks.start_soon(listen_for_disconnect)
-            emitter = _V2StreamEmitter(
-                session_id=self.session_id,
-                source=self.source,
-                send=deliver,
-                stopped=stopped,
-                headers=self.raw_headers,
-            )
-            try:
-                await run_in_threadpool(self._run, emitter)
-            finally:
-                stopped.set()
-                tasks.cancel_scope.cancel()
+                async def deliver(message: Message) -> None:
+                    try:
+                        await send(message)
+                    except (OSError, ClosedResourceError, BrokenResourceError) as exc:
+                        stopped.set()
+                        raise _Disconnected from exc
+                    await checkpoint()
+
+                tasks.start_soon(listen_for_disconnect)
+                emitter = _V2StreamEmitter(
+                    session_id=self.session_id,
+                    source=self.source,
+                    send=deliver,
+                    stopped=stopped,
+                    headers=self.raw_headers,
+                )
+                try:
+                    await run_in_threadpool(self._run, emitter)
+                finally:
+                    stopped.set()
+                    tasks.cancel_scope.cancel()
+        finally:
+            if self._upload_file is not None:
+                await self._upload_file.close()
         if self.background is not None:
             await self.background()
 
@@ -215,6 +221,7 @@ def analyze_plate_v2(
     return WookAnalysisStreamV2(
         source="plate",
         session_id=session_id,
+        upload_file=file,
         worker=partial(
             wook_analysis_service_v2.analyze_plate_video_v2,
             session_id,
@@ -244,6 +251,7 @@ def analyze_parking_v2(
     return WookAnalysisStreamV2(
         source="parking",
         session_id=session_id,
+        upload_file=file,
         worker=partial(
             wook_parking_analyzer_v2.analyze_parking_video_v2,
             session_id,

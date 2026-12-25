@@ -15,13 +15,18 @@ from fastapi.responses import RedirectResponse
 if __name__ == "__main__":
     sys.dont_write_bytecode = True
 
+from Controller.analysis_video_export_controller import router as analysis_video_export_router
 from Controller.chatbot_controller import router as chatbot_router
 from Controller.hoonseok_controller import router as hoonseok_router
 from Controller.parking_controller import router as parking_router
 from Controller.plate_controller import router as plate_router
 from Controller.plate_scan_controller import router as plate_scan_router
 from Controller.vehicle_parking_match_controller import router as vehicle_parking_match_router
+from Controller.admin.wook_parking_only_controller import router as wook_parking_only_router
+from Controller.admin.wook_seat_photo_controller import router as wook_seat_photo_router
 from Controller.wook_analysis_controller_v2 import router as wook_analysis_v2_router
+from Controller.wook_exit_controller import router as wook_exit_router
+from Controller.wook_live_analysis_controller import router as wook_live_analysis_router
 from Controller.report_controller import router as report_router
 from Service.server_config import TEAM_HOST, TEAM_PORT
 
@@ -44,6 +49,11 @@ def create_app(*, hoonseok_only: bool = False) -> FastAPI:
         app.include_router(plate_scan_router)
         app.include_router(vehicle_parking_match_router)
         app.include_router(wook_analysis_v2_router)
+        app.include_router(wook_exit_router)
+        app.include_router(wook_live_analysis_router)
+        app.include_router(analysis_video_export_router)
+        app.include_router(wook_parking_only_router)
+        app.include_router(wook_seat_photo_router)
         # 챗봇 요청은 /chatbot 아래에서 처리한다. (관리자 자동화 / 사용자 답변)
         app.include_router(chatbot_router)
         # AI 주간 리포트 요청은 /report 아래에서 처리한다.

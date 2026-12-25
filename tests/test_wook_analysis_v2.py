@@ -1387,6 +1387,643 @@ class WookAnalysisV2Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(detectors), 1)
         self.assertEqual(sum(1 for _, cold in results if cold), 1)
 
+    async def test_v2_parking_retention_time_default_applied_and_concurrently_isolated(self):
+        # 10fps, 85프레임: 정차 차량이 t=1.2..2.8s(1.8초) 또는 t=1.2..3.6s(2.6초) 가림 후 동일 위치 재등장.
+        # - 기본 1.2초: 1.8초 가림 시 분리(2대)
+        # - 2.4초: 1.8초 가림 유지(1대), 2.6초 가림 분리(2대)
+        # - 3.0초: 2.6초 가림 유지(1대)
+        box_in_seat = VehicleBoxDetection((120.0, 380.0, 330.0, 520.0), 0.94, 0)
+        context = _sample_context(with_layout=True)
+
+        async def run_v2(gap_start: int, gap_end: int, retention: float | None):
+            frame_count = 85
+            dets = {i: ([] if gap_start <= i <= gap_end else [box_in_seat]) for i in range(frame_count)}
+            fake_veh = SimpleNamespace(
+                device="cpu",
+                provider="CPUExecutionProvider",
+                detect_vehicles=lambda f, conf_threshold=0.10: dets[_frame_index(f)],
+            )
+            tracker_buffers: list[float] = []
+            orig_tracker = wook_parking_analyzer_v2.SessionByteTracker
+
+            def spy_tracker(*args, **kwargs):
+                tracker_buffers.append(kwargs["track_buffer_sec"])
+                return orig_tracker(*args, **kwargs)
+
+            opts_dict: dict = {
+                "track_interval_sec": 0.2,
+                "parking_check_interval_sec": 0.4,
+                "entry_confirm_sec": 0.4,
+                "parking_confirm_sec": 1.2,
+            }
+            if retention is not None:
+                opts_dict["relink_limit_sec"] = retention
+                opts_dict["track_buffer_sec"] = retention
+
+            sid = str(uuid4())
+            with (
+                patch.object(wook_parking_analyzer_v2, "get_parking_vehicle_detector", return_value=(fake_veh, False)),
+                patch.object(wook_parking_analyzer_v2, "open_video", return_value=_mock_capture(frame_count, fps=10.0)),
+                patch.object(wook_parking_analyzer_v2, "SessionByteTracker", side_effect=spy_tracker),
+            ):
+                res = await self._post(
+                    "/wook-analysis/v2/parking",
+                    {
+                        "session_id": sid,
+                        "parking_engine": "geometry",
+                        "context": json.dumps(context),
+                        "options": json.dumps(opts_dict),
+                    },
+                )
+            self._assert_v2_envelope(res, sid, "parking")
+            return res, tracker_buffers
+
+        res_default, buf_default = await run_v2(12, 28, None)
+        res_24, buf_24 = await run_v2(12, 28, 2.4)
+        self.assertEqual(buf_default, [1.2])
+        self.assertEqual(buf_24, [2.4])
+        # 초기 metrics와 source_complete 모두에 세션별 유효 옵션이 포함되어야 한다.
+        first_metrics = next(e["data"] for e in res_default.events if e["type"] == "metrics")
+        self.assertEqual(first_metrics["options"]["relink_limit_sec"], 1.2)
+        self.assertEqual(first_metrics["options"]["track_buffer_sec"], 1.2)
+        self.assertEqual(res_default.events[-1]["data"]["options"]["relink_limit_sec"], 1.2)
+        self.assertEqual(res_24.events[-1]["data"]["options"]["relink_limit_sec"], 2.4)
+        self.assertEqual(len(res_default.events[-1]["data"]["vehicles"]), 2)
+        self.assertEqual(len(res_24.events[-1]["data"]["vehicles"]), 1)
+
+        res_24_long, _ = await run_v2(12, 38, 2.4)
+        res_30_long, buf_30 = await run_v2(12, 38, 3.0)
+        self.assertEqual(buf_30, [3.0])
+        self.assertEqual(len(res_24_long.events[-1]["data"]["vehicles"]), 2)
+        self.assertEqual(len(res_30_long.events[-1]["data"]["vehicles"]), 1)
+
+        # 서로 다른 동시 요청(1.2초 vs 3.0초)의 옵션 격리 검증
+        barrier = Barrier(2, timeout=5.0)
+        dets_gap = {i: ([] if 12 <= i <= 28 else [box_in_seat]) for i in range(75)}
+
+        def make_sync_veh():
+            def detect(f, conf_threshold=0.10):
+                if _frame_index(f) == 0:
+                    barrier.wait()
+                return dets_gap[_frame_index(f)]
+
+            return SimpleNamespace(device="cpu", provider="CPUExecutionProvider", detect_vehicles=detect)
+
+        s1, s2 = str(uuid4()), str(uuid4())
+        with (
+            patch.object(
+                wook_parking_analyzer_v2,
+                "get_parking_vehicle_detector",
+                side_effect=[(make_sync_veh(), False), (make_sync_veh(), False)],
+            ),
+            patch.object(
+                wook_parking_analyzer_v2,
+                "open_video",
+                side_effect=[_mock_capture(75, fps=10.0), _mock_capture(75, fps=10.0)],
+            ),
+        ):
+            r1, r2 = await asyncio.gather(
+                self._post(
+                    "/wook-analysis/v2/parking",
+                    {
+                        "session_id": s1,
+                        "parking_engine": "geometry",
+                        "context": json.dumps(context),
+                        "options": json.dumps({"track_interval_sec": 0.2, "entry_confirm_sec": 0.4, "relink_limit_sec": 1.2, "track_buffer_sec": 1.2}),
+                    },
+                ),
+                self._post(
+                    "/wook-analysis/v2/parking",
+                    {
+                        "session_id": s2,
+                        "parking_engine": "geometry",
+                        "context": json.dumps(context),
+                        "options": json.dumps({"track_interval_sec": 0.2, "entry_confirm_sec": 0.4, "relink_limit_sec": 3.0, "track_buffer_sec": 3.0}),
+                    },
+                ),
+            )
+        self.assertEqual(len(r1.events[-1]["data"]["vehicles"]), 2)
+        self.assertEqual(len(r2.events[-1]["data"]["vehicles"]), 1)
+
+        # 잘못된 유지 시간 옵션은 명확한 INVALID_OPTIONS 오류 반환
+        for bad in ({"relink_limit_sec": 0.0}, {"track_buffer_sec": 9.0}, {"relink_limit_sec": True}):
+            res_bad = await self._post(
+                "/wook-analysis/v2/parking",
+                {
+                    "session_id": str(uuid4()),
+                    "parking_engine": "geometry",
+                    "context": json.dumps(context),
+                    "options": json.dumps(bad),
+                },
+            )
+            self.assertEqual(res_bad.events[-1]["type"], "error")
+            self.assertEqual(res_bad.events[-1]["data"]["code"], "INVALID_OPTIONS")
+
+    async def test_v2_parking_long_retention_separates_consecutive_moving_vehicles(self):
+        # 빠르게 주행하던 차량 A가 사라진 자리에 1.4초 뒤 차량 B가 반대로 진입해도 3.0초 유지 시간으로 합치지 않는다.
+        frame_count = 70
+        dets: dict[int, list[VehicleBoxDetection]] = {}
+        for i in range(frame_count):
+            t = i / 10.0
+            if i <= 14:
+                x = 120.0 + t * 90.0
+                dets[i] = [VehicleBoxDetection((x, 380.0, x + 180.0, 500.0), 0.94, 0)]
+            elif i >= 28:
+                dt_b = t - 2.8
+                x = max(120.0, 246.0 - dt_b * 70.0) if dt_b < 1.2 else 162.0
+                dets[i] = [VehicleBoxDetection((x, 380.0, x + 180.0, 500.0), 0.94, 0)]
+            else:
+                dets[i] = []
+
+        fake_veh = SimpleNamespace(
+            device="cpu",
+            provider="CPUExecutionProvider",
+            detect_vehicles=lambda f, conf_threshold=0.10: dets[_frame_index(f)],
+        )
+        sid = str(uuid4())
+        with (
+            patch.object(wook_parking_analyzer_v2, "get_parking_vehicle_detector", return_value=(fake_veh, False)),
+            patch.object(wook_parking_analyzer_v2, "open_video", return_value=_mock_capture(frame_count, fps=10.0)),
+        ):
+            res = await self._post(
+                "/wook-analysis/v2/parking",
+                {
+                    "session_id": sid,
+                    "parking_engine": "geometry",
+                    "context": json.dumps(_sample_context(with_layout=True)),
+                    "options": json.dumps(
+                        {
+                            "track_interval_sec": 0.2,
+                            "entry_confirm_sec": 0.4,
+                            "parking_confirm_sec": 2.0,
+                            "relink_limit_sec": 3.0,
+                            "track_buffer_sec": 3.0,
+                        }
+                    ),
+                },
+            )
+        self._assert_v2_envelope(res, sid, "parking")
+        vehicles = res.events[-1]["data"]["vehicles"]
+        self.assertEqual(len(vehicles), 2)
+        self.assertEqual([v["entry_order"] for v in vehicles], [1, 2])
+        # 유지 시간 3.0초가 정차 판정 시간(parking_confirm_sec=2.0)을 바꾸지 않음을 확인
+        self.assertEqual(res.events[-1]["data"]["options"]["parking_confirm_sec"], 2.0)
+
+    async def test_plate_frame_options_defaults_validation_and_priority_over_legacy_intervals(self):
+        # 1) 기본값 검증 (미입력 시 frame 모드, step=2, lost=15, max_ocr_runs=12)
+        default_opts = wook_analysis_service_v2.PlateOptionsV2.from_raw(None)
+        self.assertEqual(default_opts.scheduling_mode, "frame")
+        self.assertEqual(default_opts.plate_frame_step, 2)
+        self.assertEqual(default_opts.plate_lost_frames, 15)
+        self.assertEqual(default_opts.max_ocr_runs, 12)
+
+        # 2) 범위 밖/잘못된 형식은 명확한 INVALID_OPTIONS 오류
+        for bad_opts in (
+            {"plate_frame_step": 0},
+            {"plate_frame_step": 31},
+            {"plate_frame_step": 2.5},
+            {"plate_frame_step": True},
+            {"plate_frame_step": "2"},
+            {"plate_lost_frames": 0},
+            {"plate_lost_frames": 121},
+            {"plate_lost_frames": False},
+            {"max_ocr_runs": 0},
+            {"max_ocr_runs": 61},
+            {"max_ocr_runs": 1.5},
+        ):
+            sid = str(uuid4())
+            res_bad = await self._post(
+                "/wook-analysis/v2/plate",
+                {"session_id": sid, "options": json.dumps(bad_opts)},
+            )
+            self._assert_v2_envelope(res_bad, sid, "plate")
+            self.assertEqual(res_bad.events[-1]["type"], "error")
+            self.assertEqual(res_bad.events[-1]["data"]["code"], "INVALID_OPTIONS")
+            self.assertFalse(any(e["type"] == "source_complete" for e in res_bad.events))
+
+        # 3) frame_step별 실제 처리 프레임 번호 + 기존 시간 간격 옵션과 중복 스킵 금지 확인
+        for step, expected_frames in (
+            (1, list(range(0, 12, 1))),
+            (2, list(range(0, 12, 2))),
+            (3, list(range(0, 12, 3))),
+        ):
+            seen_frames: list[int] = []
+            plate_model = PlateRecognizerOnnx.__new__(PlateRecognizerOnnx)
+            plate_model.device = "cpu"
+
+            def find_plates(frame, bucket=seen_frames):
+                bucket.append(_frame_index(frame))
+                return [([200.0, 300.0, 300.0, 340.0], 0.95)]
+
+            plate_model.find_plates = find_plates
+            plate_model.read_plate = lambda f, b: ("12가3456", True)
+
+            sid = str(uuid4())
+            # 의도적으로 큰 detect_interval_sec/ocr_interval_sec(0.5s)를 함께 보내도 frame_step이 우선해야 함
+            opts = {
+                "plate_frame_step": step,
+                "plate_lost_frames": 15,
+                "max_ocr_runs": 12,
+                "detect_interval_sec": 0.5,
+                "ocr_interval_sec": 0.5,
+                "enable_entrance_vehicle_check": False,
+            }
+            with (
+                patch.object(wook_analysis_service_v2, "get_plate_model", return_value=(plate_model, False)),
+                patch.object(wook_analysis_service_v2, "get_vehicle_detector", return_value=(None, False)),
+                patch.object(wook_analysis_service_v2, "open_video", return_value=_mock_capture(12, fps=10.0)),
+            ):
+                res = await self._post(
+                    "/wook-analysis/v2/plate",
+                    {"session_id": sid, "options": json.dumps(opts)},
+                )
+            self._assert_v2_envelope(res, sid, "plate")
+            self.assertEqual(seen_frames, expected_frames, msg=f"step={step}")
+            self.assertEqual(res.events[-1]["data"]["options"]["scheduling_mode"], "frame")
+            self.assertEqual(res.events[-1]["data"]["options"]["plate_frame_step"], step)
+
+    async def test_plate_lost_frames_original_frame_basis_and_per_vehicle_max_ocr_runs(self):
+        # plate_frame_step=3, plate_lost_frames=15, max_ocr_runs=4:
+        # - Car 1 (frames 0..33): 번호판 박스는 계속 보이나 OCR 실패 -> 정확히 4회만 OCR 시도 후 OCR_ERROR 확정,
+        #   이후 박스가 계속 보여도 추가 OCR·중복 차량 생성 없음.
+        # - frames 34..50 (17프레임 공백 >= 15): Car 1 유실 종료 (close_reason="lost_frames").
+        # - Car 2 (frames 51..57, 처리 프레임 51, 54, 57): 1표만 얻고(미확정) 사라짐.
+        #   마지막 관측 프레임 57 -> frame 69(차이 12 < 15)에는 아직 미종료, frame 72(차이 15 >= 15)에 정확히 종료!
+        # - Car 3 (frames 75..93): Car 1/2와 독립된 max_ocr_runs=4 예산을 새로 받아 정상 확정.
+        frame_count = 96
+        plate_dets: dict[int, list] = {}
+        for i in range(frame_count):
+            if 0 <= i <= 33:
+                plate_dets[i] = [([150.0, 300.0, 250.0, 340.0], 0.95)]
+            elif 51 <= i <= 57:
+                plate_dets[i] = [([450.0, 300.0, 550.0, 340.0], 0.95)]
+            elif 75 <= i <= 93:
+                plate_dets[i] = [([700.0, 300.0, 800.0, 340.0], 0.95)]
+            else:
+                plate_dets[i] = []
+
+        ocr_calls = {"car1": 0, "car2": 0, "car3": 0}
+        plate_model = PlateRecognizerOnnx.__new__(PlateRecognizerOnnx)
+        plate_model.device = "cpu"
+        plate_model.find_plates = lambda f: plate_dets[_frame_index(f)]
+
+        def fake_read(frame, box):
+            if box[0] < 300:
+                ocr_calls["car1"] += 1
+                return "BAD", False
+            if box[0] < 600:
+                ocr_calls["car2"] += 1
+                # 1회만 유효 문자열 반환 -> 3표 미만 미확정 상태로 유실 대기
+                return ("22나2222", True) if ocr_calls["car2"] == 1 else ("?", False)
+            ocr_calls["car3"] += 1
+            return "33다3333", True
+
+        plate_model.read_plate = fake_read
+
+        sid = str(uuid4())
+        opts = {
+            "plate_frame_step": 3,
+            "plate_lost_frames": 15,
+            "max_ocr_runs": 4,
+            "start_hits": 2,
+            "early_confirm_votes": 3,
+            "enable_entrance_vehicle_check": False,
+        }
+        with (
+            patch.object(wook_analysis_service_v2, "get_plate_model", return_value=(plate_model, False)),
+            patch.object(wook_analysis_service_v2, "get_vehicle_detector", return_value=(None, False)),
+            patch.object(wook_analysis_service_v2, "open_video", return_value=_mock_capture(frame_count, fps=10.0)),
+        ):
+            res = await self._post(
+                "/wook-analysis/v2/plate",
+                {"session_id": sid, "options": json.dumps(opts)},
+            )
+
+        self._assert_v2_envelope(res, sid, "plate")
+        plate_events = [e["data"] for e in res.events if e["type"] == "plate_result"]
+        self.assertEqual(len(plate_events), 3)
+
+        # Car 1: 박스는 계속 보였지만 OCR 실패 -> max_ocr_runs=4에서 중단
+        self.assertEqual(ocr_calls["car1"], 4)
+        self.assertEqual(plate_events[0]["entry_order"], 1)
+        self.assertEqual(plate_events[0]["ocr_status"], "OCR_ERROR")
+        self.assertEqual(plate_events[0]["ocr_runs"], 4)
+        self.assertEqual(plate_events[0]["ocr_failed_runs"], 4)
+        self.assertEqual(plate_events[0]["failure_reason"], "MAX_OCR_RUNS_REACHED")
+
+        # Car 2: 마지막 관측 프레임 57 + plate_lost_frames 15 = 정확히 원본 프레임 72에서 유실 종료
+        self.assertEqual(plate_events[1]["entry_order"], 2)
+        self.assertEqual(plate_events[1]["ocr_status"], "OCR_ERROR")
+        self.assertEqual(plate_events[1]["confirmed_frame"], 72)
+        self.assertEqual(plate_events[1]["close_reason"], "lost_frames")
+
+        # Car 3: 독립된 max_ocr_runs 예산으로 3표 정상 확정
+        self.assertEqual(plate_events[2]["entry_order"], 3)
+        self.assertEqual(plate_events[2]["plate"], "33다3333")
+        self.assertEqual(plate_events[2]["ocr_status"], "OK")
+        self.assertEqual(ocr_calls["car3"], 3)
+
+    async def test_plate_half_width_boundary_separation_ambiguity_and_same_location_follow_up(self):
+        # 1) match_plate_box_v2 경계 단위 검증 (직전 유효 번호판 폭 W=100, 영상 폭 1000 무관)
+        prev_box = [200.0, 300.0, 300.0, 340.0]  # W=100, center=(250, 320), 0.5*W=50
+        # 0.5배 미만 (49px) -> 동일 차량 연결
+        m_less = wook_analysis_service_v2.match_plate_box_v2(prev_box, [([249.0, 300.0, 349.0, 340.0], 0.9)])
+        self.assertEqual(m_less.status, "matched")
+        # 정확히 0.5배 (50px) -> "이상" 규칙으로 연결 차단
+        m_exact = wook_analysis_service_v2.match_plate_box_v2(prev_box, [([250.0, 300.0, 350.0, 340.0], 0.9)])
+        self.assertEqual(m_exact.status, "separated")
+        self.assertIsNone(m_exact.matched)
+        # 0.5배 초과 (51px) -> 연결 차단
+        m_more = wook_analysis_service_v2.match_plate_box_v2(prev_box, [([251.0, 300.0, 351.0, 340.0], 0.9)])
+        self.assertEqual(m_more.status, "separated")
+        # 대각선 중심 거리 정확히 50px (dx=30, dy=40) -> 중심 거리 기준 차단
+        m_diag_exact = wook_analysis_service_v2.match_plate_box_v2(prev_box, [([230.0, 340.0, 330.0, 380.0], 0.9)])
+        self.assertEqual(m_diag_exact.status, "separated")
+        # 대각선 중심 거리 0.5배 미만 (dx=30, dy=39 -> 49.20px) -> 연결
+        m_diag_less = wook_analysis_service_v2.match_plate_box_v2(prev_box, [([230.0, 339.0, 330.0, 379.0], 0.9)])
+        self.assertEqual(m_diag_less.status, "matched")
+        # 다중 후보 모호성 (동일 거리 25px 양쪽 후보) -> 임의 연결 금지
+        m_ambig = wook_analysis_service_v2.match_plate_box_v2(
+            prev_box,
+            [([175.0, 300.0, 275.0, 340.0], 0.9), ([225.0, 300.0, 325.0, 340.0], 0.9)],
+        )
+        self.assertEqual(m_ambig.status, "ambiguous")
+        self.assertIsNone(m_ambig.matched)
+
+        # 공용 plate_recognizer.follow는 기존 동작(dist > pw * 0.5)을 손상시키지 않았는지 확인
+        from Service import plate_recognizer
+        self.assertIsNotNone(plate_recognizer.follow(prev_box, [([250.0, 300.0, 350.0, 340.0], 0.9)]))
+
+        # 2) 스트림 E2E: 앞차(미확정 2표) 직후 정확히 0.5*W 이동한 뒤차 등장 + 유실 후 같은 위치에 3번째 차량 등장
+        # frame_step=2, plate_lost_frames=14, start_hits=2:
+        # - frames 0,2,4: Car 1 at [200,300,300,340] (W=100), OCR 2회("11가1111") -> 아직 3표 미만 미확정
+        # - frames 6,8,10,12: Car 2 at [250,300,350,340] (정확히 50px = 0.5*W 이동!) -> Car 1과 분리, "22나2222" 3표 확정
+        # - frames 14..26: 공백 (26 - 12 = 14 >= plate_lost_frames) -> Car 2 유실 종료
+        # - frames 28,30,32,34: Car 3 at [250,300,350,340] (Car 2와 완전히 같은 위치!) -> last_departed_box 차단 없이 "33다3333" 확정
+        frame_count = 38
+        plate_dets: dict[int, list] = {}
+        for i in range(frame_count):
+            if i <= 4:
+                plate_dets[i] = [([200.0, 300.0, 300.0, 340.0], 0.95)]
+            elif 6 <= i <= 12:
+                plate_dets[i] = [([250.0, 300.0, 350.0, 340.0], 0.95)]
+            elif 28 <= i <= 34:
+                plate_dets[i] = [([250.0, 300.0, 350.0, 340.0], 0.95)]
+            else:
+                plate_dets[i] = []
+
+        plate_model = PlateRecognizerOnnx.__new__(PlateRecognizerOnnx)
+        plate_model.device = "cpu"
+        plate_model.find_plates = lambda f: plate_dets[_frame_index(f)]
+
+        def fake_read(frame, box):
+            idx = _frame_index(frame)
+            if idx <= 4:
+                return "11가1111", True
+            if idx <= 12:
+                return "22나2222", True
+            return "33다3333", True
+
+        plate_model.read_plate = fake_read
+
+        sid = str(uuid4())
+        opts = {
+            "plate_frame_step": 2,
+            "plate_lost_frames": 14,
+            "max_ocr_runs": 12,
+            "start_hits": 2,
+            "early_confirm_votes": 3,
+            "enable_entrance_vehicle_check": False,
+        }
+        with (
+            patch.object(wook_analysis_service_v2, "get_plate_model", return_value=(plate_model, False)),
+            patch.object(wook_analysis_service_v2, "get_vehicle_detector", return_value=(None, False)),
+            patch.object(wook_analysis_service_v2, "open_video", return_value=_mock_capture(frame_count, fps=10.0)),
+        ):
+            res = await self._post(
+                "/wook-analysis/v2/plate",
+                {"session_id": sid, "options": json.dumps(opts)},
+            )
+
+        self._assert_v2_envelope(res, sid, "plate")
+        results = [e["data"] for e in res.events if e["type"] == "plate_result"]
+        self.assertEqual(
+            [(r["entry_order"], r["plate"], r["ocr_status"]) for r in results],
+            [
+                (1, None, "OCR_ERROR"),      # Car 1은 2표만 얻고 분리되어 실패 자리 보존 (Car 2 번호판으로 채우지 않음)
+                (2, "22나2222", "OK"),        # Car 2는 Car 1 투표/횟수 미상속, 독립 확정
+                (3, "33다3333", "OK"),        # Car 3는 Car 2와 동일 위치라도 last_departed_box에 막히지 않음
+            ],
+        )
+        self.assertEqual(results[0]["votes"], 2)
+        self.assertEqual(results[0]["ocr_candidate"], "11가1111")
+        self.assertEqual(results[0]["failure_reason"], "VEHICLE_SEPARATED")
+        self.assertTrue(results[1]["separated_from_previous"])
+        self.assertEqual(results[1]["votes"], 3)
+        self.assertEqual(results[1]["ocr_runs"], 3)
+        self.assertEqual(results[2]["votes"], 3)
+
+    async def test_plate_large_frame_step_normal_motion_split_and_abnormal_fps_safety(self):
+        # 1) 정상 차량이 프레임당 8px 이동 (번호판 폭 W=100, 임계 50px):
+        # - plate_frame_step=2: 스텝당 16px (< 50px) -> 1대로 정상 유지
+        # - plate_frame_step=8: 스텝당 64px (>= 50px) -> 폭 절반 규칙에 의해 동일 차량이 분리되는 한계 검증
+        frame_count = 40
+        moving_dets = {
+            i: [([100.0 + i * 8.0, 300.0, 200.0 + i * 8.0, 340.0], 0.95)]
+            for i in range(frame_count)
+        }
+
+        async def run_motion(step: int, *, fps: float = 10.0):
+            plate_model = PlateRecognizerOnnx.__new__(PlateRecognizerOnnx)
+            plate_model.device = "cpu"
+            plate_model.find_plates = lambda f: moving_dets[_frame_index(f)]
+            plate_model.read_plate = lambda f, b: ("44라4444", True)
+
+            cap = _mock_capture(frame_count, fps=fps if isfinite(fps) and fps > 0 else 10.0)
+            if not isfinite(fps) or fps <= 0:
+                orig_get = cap.get.side_effect
+                cap.get.side_effect = lambda prop: fps if prop == cv2.CAP_PROP_FPS else orig_get(prop)
+
+            sid = str(uuid4())
+            opts = {
+                "plate_frame_step": step,
+                "plate_lost_frames": 15,
+                "max_ocr_runs": 12,
+                "start_hits": 2,
+                "early_confirm_votes": 3,
+                "enable_entrance_vehicle_check": False,
+            }
+            with (
+                patch.object(wook_analysis_service_v2, "get_plate_model", return_value=(plate_model, False)),
+                patch.object(wook_analysis_service_v2, "get_vehicle_detector", return_value=(None, False)),
+                patch.object(wook_analysis_service_v2, "open_video", return_value=cap),
+            ):
+                return await self._post(
+                    "/wook-analysis/v2/plate",
+                    {"session_id": sid, "options": json.dumps(opts)},
+                )
+
+        res_step2 = await run_motion(2)
+        self.assertEqual(len([e for e in res_step2.events if e["type"] == "plate_result"]), 1)
+
+        res_step8 = await run_motion(8)
+        # step=8에서는 매 처리 프레임마다 64px >= 50px 이동해 같은 차가 연결되지 못하고 후보가 리셋된다.
+        self.assertEqual(len([e for e in res_step8.events if e["type"] == "plate_result"]), 0)
+
+        # 2) 비정상 FPS(0.0, NaN)에서도 예외 없이 안전한 정책으로 처리하고 fps_valid=False로 표시
+        for bad_fps in (0.0, float("nan")):
+            res_bad_fps = await run_motion(2, fps=bad_fps)
+            self.assertEqual(res_bad_fps.events[-1]["type"], "source_complete")
+            video_meta = res_bad_fps.events[-1]["data"]["metrics"]["video"]
+            self.assertFalse(video_meta["fps_valid"])
+            self.assertIsNone(video_meta["reported_fps"])
+            self.assertEqual(len([e for e in res_bad_fps.events if e["type"] == "plate_result"]), 1)
+
+    async def test_v2_confidence_fields_preserve_event_time_scores_without_mixing_or_fabrication(self):
+        # 1) 번호판 V2 신뢰도 검증:
+        # - Car 1 (frames 0..16): 4회 OCR 중 1회 오판("99허9999", score=0.51), 3회 정답("12가3456", scores=0.80,0.88,0.90)
+        #   -> plate_detection은 정답 후보 박스 평균 (0.80+0.88+0.90)/3 = 0.86 (오판 후보 0.51 혼합 금지!)
+        #   -> ocr_vote_agreement = 3/4 = 0.75, vehicle_detection = None
+        #   -> 확정 후 프레임(12..16)의 다른 score(0.42)가 과거 결과를 덮어쓰지 않아야 함
+        # - Car 2 (frames 36..54): 입구 차량 보조 통과(score=0.91), 번호판/OCR 없음
+        #   -> vehicle_detection=0.91, plate_detection=None, ocr_vote_agreement=None
+        # - Car 3 (frames 74..92): 번호판 탐지(score=0.77)되나 OCR 4회 전부 실패
+        #   -> vehicle_detection=None, plate_detection=0.77, ocr_vote_agreement=0.0
+        frame_count = 96
+        plate_dets: dict[int, list] = {}
+        veh_dets: dict[int, list[VehicleBoxDetection]] = {}
+        car1_scores = {0: 0.80, 2: 0.80, 4: 0.51, 6: 0.88, 8: 0.90, 10: 0.42, 12: 0.42, 14: 0.42}
+        for i in range(frame_count):
+            if i in car1_scores:
+                plate_dets[i] = [([200.0, 300.0, 320.0, 340.0], car1_scores[i])]
+            elif 36 <= i <= 54:
+                plate_dets[i] = []
+                veh_dets[i] = [VehicleBoxDetection((250.0, 180.0, 750.0, 520.0), 0.91, 2)]
+            elif 74 <= i <= 92:
+                plate_dets[i] = [([450.0, 300.0, 570.0, 340.0], 0.77)]
+            else:
+                plate_dets[i] = []
+
+        plate_model = PlateRecognizerOnnx.__new__(PlateRecognizerOnnx)
+        plate_model.device = "cpu"
+        plate_model.find_plates = lambda f: plate_dets.get(_frame_index(f), [])
+
+        def fake_read(frame, box):
+            idx = _frame_index(frame)
+            if idx == 4:
+                return "99허9999", True
+            if idx <= 16:
+                return "12가3456", True
+            return "???", False
+
+        plate_model.read_plate = fake_read
+        fake_ent = SimpleNamespace(
+            device="cpu",
+            provider="CPUExecutionProvider",
+            detect_vehicles=lambda f, conf_threshold=0.35: veh_dets.get(_frame_index(f), []),
+        )
+        sid = str(uuid4())
+        with (
+            patch.object(wook_analysis_service_v2, "get_plate_model", return_value=(plate_model, False)),
+            patch.object(wook_analysis_service_v2, "get_vehicle_detector", return_value=(fake_ent, False)),
+            patch.object(wook_analysis_service_v2, "open_video", return_value=_mock_capture(frame_count, fps=10.0)),
+        ):
+            res_plate = await self._post(
+                "/wook-analysis/v2/plate",
+                {
+                    "session_id": sid,
+                    "options": json.dumps(
+                        {
+                            "plate_frame_step": 2,
+                            "plate_lost_frames": 15,
+                            "max_ocr_runs": 4,
+                            "start_hits": 2,
+                            "early_confirm_votes": 3,
+                            "entrance_min_presence_sec": 0.5,
+                            "entrance_check_interval_sec": 0.2,
+                        }
+                    ),
+                },
+            )
+        self._assert_v2_envelope(res_plate, sid, "plate")
+        plate_events = [e["data"] for e in res_plate.events if e["type"] == "plate_result"]
+        self.assertEqual(len(plate_events), 3)
+        self.assertEqual(
+            plate_events[0]["confidence"],
+            {"vehicle_detection": None, "plate_detection": 0.86, "ocr_vote_agreement": 0.75},
+        )
+        self.assertEqual(
+            plate_events[1]["confidence"],
+            {"vehicle_detection": 0.91, "plate_detection": None, "ocr_vote_agreement": None},
+        )
+        self.assertEqual(
+            plate_events[2]["confidence"],
+            {"vehicle_detection": None, "plate_detection": 0.77, "ocr_vote_agreement": 0.0},
+        )
+        # source_complete.results도 확정 시점 신뢰도를 그대로 유지한다.
+        summary_results = res_plate.events[-1]["data"]["results"]
+        self.assertEqual(summary_results[0]["confidence"], plate_events[0]["confidence"])
+
+        # 2) 주차 V2 신뢰도 검증:
+        # - 진입 확정 시점 score=0.82, 주차 확정 시점 score=0.94, 이후 프레임 score=0.61 -> 과거 이벤트 덮어쓰기 금지!
+        p_frames = 45
+        p_dets = {}
+        for i in range(p_frames):
+            t = i / 10.0
+            if t < 1.0:
+                score = 0.82
+            elif t <= 2.6:
+                score = 0.94
+            else:
+                score = 0.61
+            p_dets[i] = [VehicleBoxDetection((130.0, 390.0, 310.0, 500.0), score, 0)]
+        fake_veh = SimpleNamespace(
+            device="cpu",
+            provider="CPUExecutionProvider",
+            detect_vehicles=lambda f, conf_threshold=0.10: p_dets[_frame_index(f)],
+        )
+        p_sid = str(uuid4())
+        with (
+            patch.object(wook_parking_analyzer_v2, "get_parking_vehicle_detector", return_value=(fake_veh, False)),
+            patch.object(wook_parking_analyzer_v2, "open_video", return_value=_mock_capture(p_frames, fps=10.0)),
+        ):
+            res_park = await self._post(
+                "/wook-analysis/v2/parking",
+                {
+                    "session_id": p_sid,
+                    "parking_engine": "geometry",
+                    "context": json.dumps(_sample_context(with_layout=True)),
+                    "options": json.dumps(
+                        {
+                            "track_interval_sec": 0.2,
+                            "parking_check_interval_sec": 0.4,
+                            "entry_confirm_sec": 0.5,
+                            "parking_confirm_sec": 2.0,
+                        }
+                    ),
+                },
+            )
+        self._assert_v2_envelope(res_park, p_sid, "parking")
+        entered = [e["data"] for e in res_park.events if e["type"] == "vehicle_entered"]
+        changed = [e["data"] for e in res_park.events if e["type"] == "parking_changed"]
+        final_v = res_park.events[-1]["data"]["vehicles"][0]
+        self.assertEqual(
+            entered[0]["confidence"],
+            {"vehicle_detection": 0.82, "plate_detection": None, "ocr_vote_agreement": None},
+        )
+        self.assertEqual(
+            changed[0]["confidence"],
+            {"vehicle_detection": 0.94, "plate_detection": None, "ocr_vote_agreement": None},
+        )
+        # 이후 프레임 score(0.61)가 확정 결과(0.94)를 덮어쓰지 않아야 함
+        self.assertEqual(final_v["confidence"], changed[0]["confidence"])
+
+        # 범위 외·비유한 값은 None으로 처리 (임의 생성 금지)
+        self.assertIsNone(wook_analysis_service_v2.sanitize_confidence_score(1.5))
+        self.assertIsNone(wook_analysis_service_v2.sanitize_confidence_score(-0.1))
+        self.assertIsNone(wook_analysis_service_v2.sanitize_confidence_score(float("nan")))
+        self.assertIsNone(wook_analysis_service_v2.sanitize_confidence_score(True))
+
 
 if __name__ == "__main__":
     unittest.main()
