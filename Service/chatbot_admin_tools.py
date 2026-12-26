@@ -18,6 +18,7 @@ import time as time_module
 from datetime import date, datetime, time, timedelta, timezone
 
 import requests
+from Service.payment_summary import summarize_payments
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 
@@ -453,20 +454,11 @@ def get_weekly_report(config: RunnableConfig) -> str:
         last_start = this_start - timedelta(days=7)
 
         def payment_sum(start: date, days: int):
-            total = count = failed = canceled = waiting = 0
+            payments = []
             for offset in range(days):
-                for payment in spring_get(config, '/get_paymentAll', {'date': (start + timedelta(days=offset)).isoformat()}) or []:
-                    status = payment.get('status')
-                    if status == 'DONE':
-                        total += int(payment.get('amount') or 0)
-                        count += 1
-                    elif status == 'FAILED':
-                        failed += 1
-                    elif status == 'CANCELED':
-                        canceled += 1
-                    else:
-                        waiting += 1
-            return {'total': total, 'count': count, 'failed': failed, 'canceled': canceled, 'waiting': waiting}
+                payments.extend(spring_get(config, '/get_paymentAll',
+                    {'date': (start + timedelta(days=offset)).isoformat()}) or [])
+            return summarize_payments(payments)
 
         days = (today - this_start).days + 1
         pay_now = payment_sum(this_start, days)
@@ -483,6 +475,8 @@ def get_weekly_report(config: RunnableConfig) -> str:
             ['출차 수', f"{exits['current']:,}건", f"{exits['last']:,}건", diff_text(exits['current'], exits['last'])],
             ['결제 완료 금액', won(pay_now['total']), won(pay_last['total']), diff_text(pay_now['total'], pay_last['total'], '원')],
             ['결제 완료 건수', f"{pay_now['count']:,}건", f"{pay_last['count']:,}건", diff_text(pay_now['count'], pay_last['count'])],
+            ['쿠폰 할인액(매출 제외)', won(pay_now['discount']), won(pay_last['discount']), diff_text(pay_now['discount'], pay_last['discount'], '원')],
+            ['쿠폰 정산 건수', f"{pay_now['coupon_count']:,}건", f"{pay_last['coupon_count']:,}건", diff_text(pay_now['coupon_count'], pay_last['coupon_count'])],
             ['결제 실패/취소', f"{pay_now['failed']}/{pay_now['canceled']}건", f"{pay_last['failed']}/{pay_last['canceled']}건", '-'],
             ['가장 붐빈 입차 시간대', peak, '-', '-'],
             ['평균 주차 시간(출차 기준)', avg, '-', '-'],
@@ -493,7 +487,7 @@ def get_weekly_report(config: RunnableConfig) -> str:
         period = f"이번 주 {date_label(this_start)} ~ 지금 / 지난주 {date_label(last_start)} ~ 같은 요일·시각"
         add_table(config, f"{me['branch']['name']} 주간 운영 현황 ({period})", ['항목', '이번 주', '지난주', '증감'], rows)
         lines = [f"지점: {me['branch']['name']}", f"기간: {period}",
-                 '결제 금액은 결제 요청 생성일 기준, 이번 주와 지난주 같은 요일 수(일 단위)로 비교'] + \
+                 '결제 금액은 실결제액만 매출로 합산. 완료 건수에는 무료쿠폰 0원 정산도 포함. 결제 요청 생성일 기준, 같은 요일 수(일 단위)로 비교'] + \
                 [f'{r[0]}: 이번 주 {r[1]}, 지난주 {r[2]}, 증감 {r[3]}' for r in rows]
         return '\n'.join(lines)
     return _run(work)
@@ -592,8 +586,9 @@ def get_period_report(start_date: str, end_date: str = '', config: RunnableConfi
         days = {}
         day = start
         while day <= end:
-            done = [p for p in spring_get(config, '/get_paymentAll', {'date': day.isoformat()}) or [] if p.get('status') == 'DONE']
-            days[day.isoformat()] = {'entries': 0, 'paid': len(done), 'amount': sum(int(p.get('amount') or 0) for p in done)}
+            summary = summarize_payments(spring_get(config, '/get_paymentAll', {'date': day.isoformat()}))
+            days[day.isoformat()] = {'entries': 0, 'paid': summary['count'], 'amount': summary['total'],
+                                   'discount': summary['discount'], 'coupon_count': summary['coupon_count']}
             day += timedelta(days=1)
         hours, minutes = {}, []
         for r in records:
@@ -612,6 +607,8 @@ def get_period_report(start_date: str, end_date: str = '', config: RunnableConfi
                 ['그중 출차 완료', f'{len(minutes):,}건'],
                 ['결제 완료 금액', won(amount)],
                 ['결제 완료 건수', f'{paid:,}건'],
+                ['쿠폰 할인액(매출 제외)', won(sum(d['discount'] for d in days.values()))],
+                ['쿠폰 정산 건수', f"{sum(d['coupon_count'] for d in days.values()):,}건"],
                 ['가장 붐빈 입차 시간대', f'{peak}시대 ({hours[peak]}건)' if hours else '기록 없음'],
                 ['평균 주차 시간', f'{round(sum(minutes) / len(minutes))}분' if minutes else '출차 기록 없음'],
                 ['미정산 출차', f'{unpaid:,}건'],
@@ -620,7 +617,7 @@ def get_period_report(start_date: str, end_date: str = '', config: RunnableConfi
         daily = [[date_label(date.fromisoformat(key)), f"{d['entries']}건", f"{d['paid']}건", won(d['amount'])]
                  for key, d in days.items() if d['entries'] or d['paid']]
         add_table(config, '날짜별 내역 (기록이 있는 날)', ['날짜', '입차', '결제 완료', '결제 금액'], daily)
-        return '\n'.join([f"{me['branch']['name']} {period} (주차 기록은 입차 시각, 결제는 결제 요청 생성일 기준)"]
+        return '\n'.join([f"{me['branch']['name']} {period} (주차 기록은 입차 시각, 결제는 요청 생성일 기준. 매출은 실결제액, 완료 건수에는 0원 쿠폰 정산 포함)"]
                          + [f'{r[0]}: {r[1]}' for r in rows]
                          + ['날짜별:'] + [f'{r[0]} 입차 {r[1]}, 결제 {r[2]} {r[3]}' for r in daily])
     return _run(work)
@@ -667,11 +664,14 @@ def get_daily_payment_total(date_text: str, config: RunnableConfig = None) -> st
         rows = [[PAYMENT_STATUS_LABEL.get(status, status), f"{g['count']}건", won(g['amount'])]
                 for status, g in groups.items() if g['count']]
         done = groups['DONE']
+        summary = summarize_payments(payments)
+        rows.extend([['쿠폰 정산(완료 건수에 포함)', f"{summary['coupon_count']}건", won(0)],
+                     ['쿠폰 할인(매출 제외)', '-', won(summary['discount'])]])
         if rows:
             add_table(config, f"{me['branch']['name']} {date_label(day)} 결제 현황", ['상태', '건수', '금액'], rows)
         detail = ', '.join(f'{r[0]} {r[1]}({r[2]})' for r in rows) or '결제 내역 없음'
         return (f"{me['branch']['name']} {date_label(day)} 총결제 금액(결제 완료 기준): {won(done['amount'])}, "
-                f"결제 완료 {done['count']}건. 상태별: {detail}. (결제 요청 생성 시각 기준, 결제 완료만 매출로 합산)")
+                f"결제 완료 {done['count']}건. 상태별: {detail}. (결제 요청 생성 시각 기준. 매출은 DONE의 실결제액만 합산하며, 할인액은 매출에서 제외. 완료 건수에는 무료쿠폰 0원 정산 포함)")
     return _run(work)
 
 
