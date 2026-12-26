@@ -18,6 +18,7 @@ if __name__ == "__main__":
 from Controller.analysis_video_export_controller import router as analysis_video_export_router
 from Controller.chatbot_controller import router as chatbot_router
 from Controller.hoonseok_controller import router as hoonseok_router
+from Controller.nagagi_controller import router as nagagi_router
 from Controller.parking_controller import router as parking_router
 from Controller.plate_controller import router as plate_router
 from Controller.plate_scan_controller import router as plate_scan_router
@@ -50,6 +51,7 @@ def create_app(*, hoonseok_only: bool = False) -> FastAPI:
         app.include_router(vehicle_parking_match_router)
         app.include_router(wook_analysis_v2_router)
         app.include_router(wook_exit_router)
+        app.include_router(nagagi_router)
         app.include_router(wook_live_analysis_router)
         app.include_router(analysis_video_export_router)
         app.include_router(wook_parking_only_router)

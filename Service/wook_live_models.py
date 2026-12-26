@@ -12,7 +12,7 @@ import numpy as np
 from Service import hoonseok_service
 
 SourceType = Literal["plate", "parking"]
-ParkingStatus = Literal["NOT_PARKED", "PARKED", "WRONG_PARKING"]
+ParkingStatus = Literal["NOT_PARKED", "PARKED", "WRONG_PARKING", "PARKING_ERROR"]
 Box = tuple[float, float, float, float]
 Point = tuple[float, float]
 
@@ -82,6 +82,8 @@ class LiveParkingConfig:
     vehicle_conf_low: float = 0.10
     vehicle_conf_new: float = 0.40
     duplicate_track_iou: float = 0.75
+    # 주차면을 하나로 확정해야 하는 분석에서는 다중 면 걸침을 배정 오류로 분리한다.
+    reject_multi_seat_assignment: bool = False
 
 
 DEFAULT_LIVE_PLATE_CONFIG = LivePlateConfig()

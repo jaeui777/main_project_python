@@ -853,6 +853,8 @@ class _EntryTimelinePlayer:
                     )
                     occupied_seat_ids.update(seat_ids)
                     occupied_seat_nos.update(seat_nos)
+                elif parking_status == "PARKING_ERROR":
+                    display_label = f"{primary_label} / 오류 처리됨"
 
                 # wookLiveOverlayRenderer.js trackPalette()와 동일한 색상 계약
                 if parking_status == "PARKED":
@@ -860,7 +862,7 @@ class _EntryTimelinePlayer:
                     fill_rgba = (34, 197, 94, 36)
                     badge_bg = (21, 128, 61, 240)
                     badge_fg = (255, 255, 255)
-                elif parking_status == "WRONG_PARKING":
+                elif parking_status in {"WRONG_PARKING", "PARKING_ERROR"}:
                     stroke_rgb = (239, 68, 68)
                     fill_rgba = (239, 68, 68, 41)
                     badge_bg = (185, 28, 28, 240)

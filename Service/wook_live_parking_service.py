@@ -152,12 +152,16 @@ def _decide_geometry_parking_candidate(
 
     straddled = [item for item in relevant if item[1] >= config.two_slot_overlap]
     if len(straddled) >= 2:
+        if config.reject_multi_seat_assignment:
+            return "PARKING_ERROR", ()
         seat_ids = tuple(sorted(item[0].seat_id for item in straddled))
         return "WRONG_PARKING", seat_ids
 
     best_seat, best_containment, _ = relevant[0]
     outside = 1.0 - best_containment
     if outside >= config.overline_ratio:
+        if config.reject_multi_seat_assignment and len(relevant) >= 2:
+            return "PARKING_ERROR", ()
         seat_ids = tuple(sorted(item[0].seat_id for item in relevant))
         return "WRONG_PARKING", seat_ids
 
@@ -183,7 +187,7 @@ def _update_vehicle_parking_state(
         vehicle.still_since = video_time_sec
         return False
 
-    if cand_status in {"PARKED", "WRONG_PARKING"}:
+    if cand_status in {"PARKED", "WRONG_PARKING", "PARKING_ERROR"}:
         if dist(center, vehicle.anchor_center) >= move_limit:
             vehicle.anchor_center = center
             vehicle.still_since = video_time_sec
@@ -362,6 +366,10 @@ def _run_live_parking_loop(
                 "seat_ids": seat_ids,
                 "seat_nos": seat_nos,
                 "decided_at_ms": decided_ms,
+                **({
+                    "parking_error_code": "AMBIGUOUS_PARKING_SEAT",
+                    "parking_error_message": "여러 주차면에 걸쳐 주차면을 확정할 수 없어 오류 처리됨",
+                } if veh.emitted_status == "PARKING_ERROR" else {}),
                 "confidence": build_live_confidence(
                     vehicle_detection=veh.confirmed_detection_score,
                 ),
