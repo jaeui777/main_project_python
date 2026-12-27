@@ -25,6 +25,7 @@ MAX_W = 1920            # 이보다 큰 사진·영상은 줄여서 처리
 TILE_MIN_W = 1280       # 이보다 좁은 화면(단속카메라 960)은 조각 없이 통째로 (번호판이 커서 충분, CPU에서 5배 빠름)
 MAX_JUMP = 0.5          # 같은 차로 볼 최대 이동 거리 (번호판 폭의 몇 배): 실제로는 한 프레임에 번호판 폭의 5% 정도 움직임
 MIN_VOTES, VOTE_RATIO = 3, 0.3
+EARLY_MIN_READS = 20    # 실시간(스트리밍) 빠른 확정은 최소 이만큼 읽은 뒤에만: 멀리 있을 때 몇 장만 보고 확정하지 않게
 NEW = re.compile(r'^\d{2,3}[가-힣]\d{4}$')
 OLD = re.compile(r'^[가-힣]{2}\d{1,2}[가-힣]\d{4}$')
 
@@ -295,7 +296,7 @@ class PlateRecognizerOnnx:
                         if valid:
                             votes[text] += 1
                             # 기준은 읽은 장수와 함께 높아지므로 새 표를 받은 후보만 확정될 수 있다.
-                            if emit_early and _vote_confirmed(votes[text], read_count):
+                            if emit_early and read_count >= EARLY_MIN_READS and _vote_confirmed(votes[text], read_count):
                                 emitted = True
                                 yield vehicle_result()
                                 if max_cars is not None and completed_cars + 1 >= max_cars:

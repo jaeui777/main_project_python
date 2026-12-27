@@ -4,6 +4,7 @@ python-multipart
 pydantic>=2
 numpy
 opencv-python
+av
 Pillow
 onnx
 onnxruntime
@@ -20,3 +21,4 @@ psycopg[binary]
 psycopg2-binary
 pgvector
 transformers
+pdfplumber==0.11.9
